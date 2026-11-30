@@ -13,6 +13,11 @@ carries the position. TRADE_LIVE = False (the default) resolves the option,
 logs the order it would send and tracks the option premium on paper; no
 order is ever placed. With TRADE_LIVE = True the LIVE_BOOK sends real orders.
 
+Weekdays: from 2026-12-01 (user, 2026-11-30) it trades only on Monday, Tuesday
+and Friday (TRADE_WEEKDAYS); Wednesday and Thursday are skipped. Last-year
+backtest by weekday (2025-10..2026-09, 1.5R win %): Mon 46, Tue 38, Wed 40,
+Thu 32, Fri 49.
+
 Order of work each day (the user's, 2026-11-03):
     1. Sector: at SNAPSHOT_TIME (09:20) read every Sector Heatmap stock (the
        NSE sectoral-index lists in data/sector_constituents.json) and NIFTY.
@@ -93,6 +98,7 @@ INDEX_SYMBOL, INDEX_EXCHANGE = "NIFTY", "NSE_INDEX"
 SNAPSHOT_TIME = dtime(9, 20)
 ENTRY_TIME = dtime(9, 21)          # back to 09:21 from 2026-11-20 (10:15 confirmation 11-11..11-19)
 LATEST_ENTRY = dtime(9, 25)         # a late start after this skips the day
+TRADE_WEEKDAYS = (0, 1, 4)          # Mon, Tue, Fri only from 2026-12-01 (user, 2026-11-30); Wed/Thu skipped
 SQUARE_OFF = dtime(15, 15)         # MIS square-off; was a 10:10 time limit 2026-11-03..11-10
 
 MAX_MOVE_PCT = 4.0
@@ -734,6 +740,9 @@ def main() -> int:
             log("today's 09:20 check already found no trade; nothing to do")
             return 0
         if not state.get("books"):
+            if datetime.now(IST).weekday() not in TRADE_WEEKDAYS:
+                log(f"{datetime.now(IST):%A} is not a trading day for this strategy (Mon/Tue/Fri only); nothing to do")
+                return 0
             if datetime.now(IST).time() > LATEST_ENTRY:
                 log(f"started after {LATEST_ENTRY:%H:%M} with no trade on record; nothing to do today")
                 return 0
