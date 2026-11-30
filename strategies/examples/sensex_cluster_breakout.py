@@ -22,6 +22,10 @@ reaches 2 ATR, the runner at entry + 1 ATR once it reaches 4 ATR, ATR being
 the ATR(14) at entry; each lot exits on its own stop. On a gap day (open at
 least GAP_SIZE_PCT from the previous close) both lots are doubled.
 
+No Wednesday (2026-11-30, user): no new entry on Wednesday (SKIP_WEEKDAYS).
+10-year backtest (robustness/sx_live.pkl, 2016-10..2026-10): Wednesday 299
+trades, win 39%, PF 1.07, +1.1R, the weakest weekday (all days PF 1.32).
+
 There is no target: winners ride to the square-off on the trail, losers are
 cut at the tighter box-edge or 2.5xATR initial index stop. Every exit logs
 index slippage against the stop and, for live positions, the option fill
@@ -284,6 +288,7 @@ SESSION_OPEN = dtime(9, 15)
 NO_NEW_ENTRY_BEFORE = dtime(9, 30)
 NO_NEW_ENTRY_AFTER = dtime(14, 30)  # 14:30 from 2026-11-15 ("C"); 12:30 11-02..11-15, 13:30 10-31..11-02
 SQUARE_OFF = dtime(15, 0)
+SKIP_WEEKDAYS = (2,)                # no new entry on Wednesday (from 2026-12-02, user 2026-11-30)
 
 BAR_SECONDS = 300
 BAR_DELAY = 10                      # wait this long after a bar closes
@@ -1534,6 +1539,9 @@ def cycle(client, state: dict) -> dict:
         side = sig["direction"]
         if not (NO_NEW_ENTRY_BEFORE <= entry_time <= NO_NEW_ENTRY_AFTER):
             log(f"[{name}] {side} breakout outside the entry window; not taken")
+            continue
+        if datetime.now(IST).weekday() in SKIP_WEEKDAYS:
+            log(f"[{name}] {side} breakout skipped: no entries on {datetime.now(IST):%A}")
             continue
         if book.get("trades", 0) >= MAX_TRADES_PER_DAY:
             log(f"[{name}] {side} breakout skipped: {MAX_TRADES_PER_DAY} trades already today")
