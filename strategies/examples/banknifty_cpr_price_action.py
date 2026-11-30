@@ -133,10 +133,6 @@ CPR-band setups to the extra tier, even with the check, lowered PF.
       2023+             332           59%    1.63  +11,982
     2026 to Nov 6        82           63%    2.12   +4,954  (1 losing month)
 
-NO TUESDAY (2026-11-30, user). No new entry on Tuesday (SKIP_WEEKDAYS).
-Backtest 2026-01..2026-11 (robustness/bnf_live.pkl): Tuesday 12 trades,
-win 42%, PF 1.01, the only flat weekday (all days: 63 trades, win 67%, PF 2.44).
-
 VIX BAND (2026-11-26, user). No new entry when India VIX at the signal is
 below 12 or above 25; VIX unreadable also skips. Backtest 2016-2026
 (backtesting/vix_ranges/vix_ranges.py):
@@ -205,7 +201,6 @@ SKIP_ZONES = frozenset({"S1S2", "aboveR2", "belowS2"})   # no trading on days op
 SQUARE_OFF = dtime(15, 10)
 VIX_MIN = 12.0                      # no new entry below this India VIX (from 2026-11-26, user)
 VIX_MAX = 25.0                      # no new entry above this India VIX (from 2026-11-26, user)
-SKIP_WEEKDAYS = (1,)                # no new entry on Tuesday (from 2026-12-01, user 2026-11-30)
 PRIOR_DAYS = 10                     # calendar days searched for the previous session
 
 BAR_SECONDS = BAR_MINUTES * 60
@@ -1071,9 +1066,6 @@ def cycle(client, state: dict) -> dict:
         return state
     if STOP_AFTER_LOSS and any(t["why"] in ("stop", "broker-stop") for t in state["closed"]):
         log(f"{head} | {sig['setup']} signal skipped: a stop was already hit today")
-        return state
-    if datetime.now(IST).weekday() in SKIP_WEEKDAYS:
-        log(f"{head} | {sig['setup']} signal skipped: no entries on {datetime.now(IST):%A}")
         return state
     if VIX_MIN is not None or VIX_MAX is not None:
         vix = read_vix(client)
