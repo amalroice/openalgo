@@ -160,7 +160,7 @@ SMA_PERIOD = 45
 LOOKBACK_DAYS = 10                  # history span, must warm up SMA(45)
 
 ITM_POINTS = 100                    # strike this far in the money (CE below ATM, PE above); was ATM until 2026-09-29
-LOTS = 2                            # 1 until 2026-10-30; 2 from 2026-11-02 for the lock/runner split
+LOTS = 1                            # 1 runner lot from 2026-12-02 (user: losses too big); 2 (lock + runner) 11-02..12-01
 # Two-lot split, user's request 2026-10-30: one lot locks profit, the other
 # only goes to breakeven and rides the trail. Replayed on the 2026-11-02 rules
 # (no breadth gate, lock at +25), 3 pts a lot, 2026-01..10-30:

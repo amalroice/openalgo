@@ -568,11 +568,12 @@ def test_c_rule_set_constants():
     assert scb.TRADE_LIVE is True
 
 
-def test_two_lot_plain_runner_constants():
-    assert scb.LIVE_LOTS == 2 and scb.RUNNER_LOTS == 1
+def test_one_lot_plain_runner_constants():
+    # 1 plain-trail runner lot from 2026-12-02 (user); was lock + runner 11-16..12-01
+    assert scb.LIVE_LOTS == 1 and scb.RUNNER_LOTS == 1
     assert scb.RUNNER_LOCK_AT_ATR is None
     legs = scb.initial_legs(75000.0)
-    assert legs["lock"]["lots"] == 1 and legs["runner"]["lots"] == 1
+    assert set(legs) == {"runner"} and legs["runner"]["lots"] == 1
 
 
 def test_runner_without_lock_only_trails():
