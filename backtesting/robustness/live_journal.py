@@ -18,7 +18,8 @@ NIFTY and BANKNIFTY also get:
     matched / live only (backtest had no such trade) / backtest only (live missed it).
     Live and backtest agree -> results measure the edge; they differ -> fix execution.
     Missing 5m bars for finished live days are fetched first (fetch_day.py, needs the
-    OpenAlgo server; each data file is backed up before it is changed).
+    OpenAlgo server; each data file is backed up before it is changed). A day fetched on
+    its own evening is replaced with Angel's final bars on a later run (fetch_day.refresh).
   - Stop checks in R: live R = index points captured / initial index risk, from the
     logged index entry and stop, the index price at each exit (5m data) and the same
     cost as the backtest (3 pts a lot NIFTY, 5 BANKNIFTY). Checked against the 10y
@@ -97,6 +98,11 @@ SX_EXIT = re.compile(
     r"^\[(\S+ \S+) IST\] \[\w+\] LIVE EXIT ([\w-]+): (?:long|short) [\d.]+ -> ([\d.]+)"
 )
 SX_OPT = re.compile(r"; option [\d.]+ -> ([\d.]+)")
+# Sector 920 logs its exits with the option price it saw, e.g.
+# "[1.5R] LIVE EXIT closed outside: long PNB 150.75 -> 150.05, ...; option PNB23NOV26151CE 2.88 -> 2.29 (...)"
+SEC_EXIT = re.compile(
+    r"^\[(\S+ \S+) IST\] \[[^\]]+\] LIVE EXIT ([^:]+): (?:long|short) .*?; option (\S+) [\d.]+ -> ([\d.]+)"
+)
 
 
 def _left(p: dict) -> int:
@@ -184,6 +190,15 @@ def parse(prefix: str) -> list[dict]:
                 if gone > 0:
                     p["unpriced"].append({"qty": gone, "est": np.nan, "kind": "manual"})
                     p["exits"].append((m.group(1), gone))
+                continue
+            m = SEC_EXIT.match(ln)
+            if m and m.group(3) in open_pos:
+                p = open_pos.pop(m.group(3))
+                p["exit_time"] = m.group(1)
+                kind = "manual" if "outside" in m.group(2) else m.group(2).strip()
+                p["exits"].append((m.group(1), _left(p)))
+                p["unpriced"].append({"qty": _left(p), "est": float(m.group(4)), "kind": kind})
+                trades.append(p)
                 continue
             m = MANUAL.match(ln)
             if m and m.group(2) in open_pos:
@@ -283,6 +298,13 @@ def parse_sensex(prefix: str) -> list[dict]:
             if full:
                 trades.append(pos)
                 pos = None
+        if pos is not None:
+            # The log ended with the position still open (script stopped, MIS so the
+            # exit happened that day off-log): keep the trade and ask for the price.
+            left = pos["qty"] - pos["sold"] - sum(u["qty"] for u in pos["unpriced"])
+            pos["unpriced"].append({"qty": left, "est": np.nan, "kind": "log ended open,"})
+            trades.append(pos)
+            pos = None
     return trades
 
 
@@ -335,6 +357,16 @@ def ensure_data(days: list) -> list:
             print(f"  fetch {d} failed: {exc!r}")
     last = pd.read_parquet(DATA / "NIFTY_NSE_INDEX.parquet").index.max().date()
     return [d for d in days if d > last]
+
+
+def refresh_days() -> None:
+    """Replace days fetched on their own evening with Angel's final bars."""
+    try:
+        import fetch_day
+
+        fetch_day.refresh_pending()
+    except Exception as exc:  # noqa: BLE001
+        print(f"  could not refresh earlier days: {exc!r}")
 
 
 def index_at(bars: pd.DataFrame, ts: pd.Timestamp) -> float:
@@ -579,6 +611,7 @@ def main():
 
     # same-day backtest and stop checks (NIFTY, BANKNIFTY)
     print("\nSame-day backtest and stop checks (index R, net of backtest cost)")
+    refresh_days()
     cmp_frames = []
     for prefix, (name, pkl) in STRATS.items():
         if name == SENSEX:
