@@ -90,6 +90,7 @@ SX_SIG = re.compile(
     r"^\[(\S+ \S+) IST\] \[\w+\] LIVE signal (LONG|SHORT): .*?; entry ([\d.]+), stop ([\d.]+) "
     r"\(risk ([\d.]+) pts\); (\S+) premium [^;\s]+(?:; (\d+) lots)?"
 )
+SX_BOOK = re.compile(r"^\[\S+ \S+ IST\] \[(\w+)\]")
 SX_FILL = re.compile(r"^\[(\S+ \S+) IST\] LIVE entry \S+: filled ([\d.]+) x(\d+)")
 SX_LEG_EXIT = re.compile(
     r"^\[(\S+ \S+) IST\] \[\w+\] LIVE EXIT (\S+) ([\w-]+) \((\d+) lot\): (?:long|short) [\d.]+ -> ([\d.]+)"
@@ -238,12 +239,17 @@ def parse_sensex(prefix: str) -> list[dict]:
     files = sorted(
         f for f in LOGS.glob(f"{prefix}_*_IST.log") if f.name[len(prefix) + 1 :][:8] >= START
     )
-    trades, pos, sig = [], None, None
+    # From 2026-12-02 the pyramid can hold two books at once (boxatr + boxatr_add), so
+    # positions are tracked per book; the "LIVE entry" fill follows its book's signal.
+    trades, open_, sig = [], {}, None
     for f in files:
         for ln in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            b = SX_BOOK.match(ln)
+            book = b.group(1) if b else None
             m = SX_SIG.match(ln)
             if m:
                 sig = {
+                    "book": book,
                     "dir": m.group(2).lower(),
                     "idx_entry": float(m.group(3)),
                     "idx_stop": float(m.group(4)),
@@ -255,7 +261,7 @@ def parse_sensex(prefix: str) -> list[dict]:
             m = SX_FILL.match(ln)
             if m and sig is not None:
                 qty = int(m.group(3))
-                pos = dict(
+                open_[sig["book"]] = dict(
                     sig,
                     entry_time=m.group(1),
                     qty=qty,
@@ -269,6 +275,7 @@ def parse_sensex(prefix: str) -> list[dict]:
                 )
                 sig = None
                 continue
+            pos = open_.get(book)
             if pos is None:
                 continue
             m = SX_LEG_EXIT.match(ln)
@@ -296,15 +303,15 @@ def parse_sensex(prefix: str) -> list[dict]:
             else:
                 pos["unpriced"].append({"qty": qty, "est": np.nan, "kind": "unpriced"})
             if full:
-                trades.append(pos)
-                pos = None
-        if pos is not None:
+                trades.append(open_.pop(book))
+        for pos in open_.values():
             # The log ended with the position still open (script stopped, MIS so the
             # exit happened that day off-log): keep the trade and ask for the price.
             left = pos["qty"] - pos["sold"] - sum(u["qty"] for u in pos["unpriced"])
             pos["unpriced"].append({"qty": left, "est": np.nan, "kind": "log ended open,"})
             trades.append(pos)
-            pos = None
+        open_, sig = {}, None
+    trades.sort(key=lambda t: t["entry_time"])
     return trades
 
 

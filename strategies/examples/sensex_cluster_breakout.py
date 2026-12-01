@@ -234,7 +234,7 @@ SLM_TICK = 0.05                     # BFO option price tick
 VIX_MIN = 13.0
 BREADTH_MIN = 2.0
 # VIX floor per gated book; every book not listed here is ungated.
-BOOK_VIX_MIN = {"boxatr": VIX_MIN}
+BOOK_VIX_MIN = {"boxatr": VIX_MIN, "boxatr_add": VIX_MIN}
 # Box height cap in ATR(14) multiples, per book; books not listed have none.
 # 2026-11-02 (user: PF >= 1.3 and win > 50%): cap 3 -> 2 ATR and last entry
 # 13:30 -> 12:30. Replayed 2016-10..2026-10-30 on 1 lot, cost 10 pts:
@@ -245,7 +245,7 @@ BOOK_VIX_MIN = {"boxatr": VIX_MIN}
 # 1.60 -> 1.91. Box 1.5 / 2.5 worse; 12:00 / 13:00 alike. Revert: 3.0 and
 # 13:30. Reproduce: session acdcf260 scratchpad sx_sweep1.py / sx_check.py.
 # 2026-11-15: back to 3 ATR for the "C" rule set (see MIN_BAR_ATR).
-BOOK_BOX_ATR_MAX = {"boxatr": 3.0}
+BOOK_BOX_ATR_MAX = {"boxatr": 3.0, "boxatr_add": 3.0}
 # Breakout-bar confirmation, 2026-11-02 (user: avoid fake breakouts like
 # that day's 09:40 long, which closed 0.34 of the way up its bar under a long
 # upper wick). A long needs the breakout bar to close in the top 40% of its
@@ -281,7 +281,18 @@ MIN_DAY_POSITION = 0.504
 ATR_PERIOD = 14
 ATR_WARMUP_DAYS = 10                # calendar days of prior bars for the ATR
 BREADTH_MIN_STOCKS = 40             # skip the signal if fewer quotes are readable
-BOOKS = ("boxatr",)
+# Pyramid ("Idea C"), live from 2026-12-02 (user, 2026-12-01): the first breakout
+# buys 1 plain-trail lot (book boxatr); while it is open and the bar closes in
+# profit, a NEW same-direction cluster breakout (box formed after that entry,
+# every live gate passed) adds 1 more plain-trail lot with its own entry and
+# stop (book boxatr_add), at most MAX_ADDS per campaign. A new campaign starts
+# only once every lot is closed; the add does not count toward
+# MAX_TRADES_PER_DAY. Jun-Nov 2026 backtest (10 pts a lot): PF 1.76, Rs
+# +1.17L, maxDD -34k vs 1 lot PF 1.60, Rs +65k, -30k; 10y PF 1.42 vs 1.32
+# (2 lots). Ran as a paper copy from 2026-11-20. Revert: BOOKS = ("boxatr",).
+BOOKS = ("boxatr", "boxatr_add")   # base lot, then the add-on lot
+BASE_BOOK, ADD_BOOK = "boxatr", "boxatr_add"
+MAX_ADDS = 1                        # add-on lots per campaign
 ITM_POINTS = 100                    # strike this far in the money; was ATM until 2026-09-29
 
 SESSION_OPEN = dtime(9, 15)
@@ -1526,9 +1537,21 @@ def cycle(client, state: dict) -> dict:
             p = book["position"]
             parts.append(f"{name}: in {p['direction']} from {p['entry']:.2f}, stop {p['stop']:.2f}")
             continue
-        start = 0
-        if book.get("cluster_from"):
-            start = int((frame.index < pd.Timestamp(book["cluster_from"])).sum())
+        is_add = name == ADD_BOOK
+        base = books.get(BASE_BOOK, {})
+        bpos = base.get("position")
+        if is_add:
+            if not bpos or base.get("adds", 0) >= MAX_ADDS or not base.get("add_from"):
+                continue
+            start = int((frame.index < pd.Timestamp(base["add_from"])).sum())
+        else:
+            if ADD_BOOK in books and books[ADD_BOOK].get("position"):
+                parts.append(f"{name}: campaign still open on the add-on lot")
+                continue
+            start = 0
+            froms = [pd.Timestamp(b["cluster_from"]) for b in books.values() if b.get("cluster_from")]
+            if froms:
+                start = int((frame.index < max(froms)).sum())
         sig, cluster = scan(frame, start)
         text = cluster_text(cluster)
         if cluster and name in BOOK_BOX_ATR_MAX:
@@ -1537,13 +1560,22 @@ def cycle(client, state: dict) -> dict:
         if not sig:
             continue
         side = sig["direction"]
+        if is_add:
+            if side != bpos["direction"]:
+                log(f"[{name}] {side} breakout against the open {bpos['direction']} lot; no add")
+                continue
+            gain = (close - bpos["entry"]) if side == "long" else (bpos["entry"] - close)
+            if gain <= 0:
+                log(f"[{name}] {side} breakout, but the first lot is {gain:+.2f} pts (not in profit); no add")
+                continue
+            log(f"[{name}] {side} add-on breakout: first lot {gain:+.2f} pts in profit")
         if not (NO_NEW_ENTRY_BEFORE <= entry_time <= NO_NEW_ENTRY_AFTER):
             log(f"[{name}] {side} breakout outside the entry window; not taken")
             continue
         if datetime.now(IST).weekday() in SKIP_WEEKDAYS:
             log(f"[{name}] {side} breakout skipped: no entries on {datetime.now(IST):%A}")
             continue
-        if book.get("trades", 0) >= MAX_TRADES_PER_DAY:
+        if not is_add and book.get("trades", 0) >= MAX_TRADES_PER_DAY:
             log(f"[{name}] {side} breakout skipped: {MAX_TRADES_PER_DAY} trades already today")
             continue
         loc = close_location(frame.iloc[-1], side == "long")
@@ -1641,6 +1673,12 @@ def cycle(client, state: dict) -> dict:
             position.update(fills)
         book["trades"] = book.get("trades", 0) + 1
         book["position"] = position
+        if is_add:
+            base["adds"] = base.get("adds", 0) + 1
+            base["add_from"] = position["entry_bar"]
+        else:
+            book["adds"] = 0
+            book["add_from"] = position["entry_bar"]
 
     atr_part = ""
     if BOOK_BOX_ATR_MAX:
@@ -1709,7 +1747,7 @@ def main() -> int:
         f"square-off {SQUARE_OFF:%H:%M}")
     breadth_rule = (f" and NIFTY 50 breadth one-sided >= {BREADTH_MIN:g}x"
                     if BREADTH_MIN is not None else ", breadth filter off")
-    log(f"book: boxatr (VIX > {VIX_MIN:g}{breadth_rule}, box <= "
+    log(f"books: boxatr + boxatr_add pyramid (VIX > {VIX_MIN:g}{breadth_rule}, box <= "
         f"{BOOK_BOX_ATR_MAX['boxatr']:g}x ATR{ATR_PERIOD}"
         f"{f', bar >= {MIN_BAR_ATR:g}x ATR' if MIN_BAR_ATR is not None else ''}"
         f"{f', close >= {MIN_DAY_POSITION:g} of the day range' if MIN_DAY_POSITION is not None else ''}"
