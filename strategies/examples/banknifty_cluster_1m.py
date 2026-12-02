@@ -13,7 +13,7 @@ Rule (long; short is the mirror):
        fit, the oldest candles drop off until the rest fit.
     2. Signal: the first candle that CLOSES above the box (short: below it).
     3. Gates at the signal bar, all required:
-         India VIX above VIX_MIN (13)
+         India VIX above VIX_MIN (13) and at or below VIX_MAX (16); upper cap added 2026-12-02
          signal bar range >= MIN_BAR_ATR (1.5) x ATR(14, 1m)
          close in the trade-side part of today's range so far >= MIN_DAY_POSITION (0.5)
          box height between MIN_BOX_ATR (1.08) and MAX_BOX_ATR (2.0) x ATR
@@ -86,6 +86,7 @@ INTERVAL = "1m"
 MIN_CANDLES = 4                     # cluster length before a breakout counts
 BOX_PCT = 0.0012                    # box height as a fraction of price (0.12%)
 VIX_MIN = 13.0                      # India VIX must be above this
+VIX_MAX = 16.0                      # and at or below this (added 2026-12-02, 2020-26 PF 1.28 -> 1.64)
 MIN_BAR_ATR = 1.5                   # signal bar range >= this x ATR
 MIN_DAY_POSITION = 0.5              # close in the trade-side part of today's range
 MIN_BOX_ATR = 1.08                  # box height >= this x ATR (thin boxes were noise)
@@ -581,8 +582,8 @@ def cycle(client, state: dict) -> dict:
             why.append(f"box {box / atr:.2f}x ATR outside {MIN_BOX_ATR:g}-{MAX_BOX_ATR:g}")
     if dpos is None or dpos < MIN_DAY_POSITION:
         why.append(f"day position {dpos if dpos is None else round(dpos, 2)} < {MIN_DAY_POSITION:g}")
-    if vix is None or not vix > VIX_MIN:
-        why.append(f"VIX {vix} not above {VIX_MIN:g}")
+    if vix is None or not VIX_MIN < vix <= VIX_MAX:
+        why.append(f"VIX {vix} not in ({VIX_MIN:g}, {VIX_MAX:g}]")
     head = (f"bar {bar_time:%H:%M} close {close:.2f} | {sig['direction'].upper()} breakout of {ctext}"
             f" | ATR {atr if atr is None else round(atr, 2)}, VIX {vix}")
     if why:
@@ -623,7 +624,7 @@ def main() -> int:
     signal.signal(signal.SIGINT, _on_signal)
     client = build_client()
     log(f"{STRATEGY_TAG} starting, PAPER ONLY - no order is ever sent: >= {MIN_CANDLES} 1m candles "
-        f"in a {BOX_PCT:.2%} box; gates VIX > {VIX_MIN:g}, bar >= {MIN_BAR_ATR:g}x ATR{ATR_PERIOD}, "
+        f"in a {BOX_PCT:.2%} box; gates VIX {VIX_MIN:g}-{VIX_MAX:g}, bar >= {MIN_BAR_ATR:g}x ATR{ATR_PERIOD}, "
         f"day position >= {MIN_DAY_POSITION:g}, box {MIN_BOX_ATR:g}-{MAX_BOX_ATR:g}x ATR; stop {STOP_R:g}R "
         f"(R capped at {MAX_INITIAL_RISK_ATR:g}x ATR), lock +{LOCK_AT_R:g}R -> +{LOCK_TO_R:g}R, time stop bar "
         f"{TIME_STOP_BARS} if < +{TIME_STOP_R:g}R, tighten to {TIGHTEN_R:g}R at bar {TIGHTEN_BARS}; entries "
