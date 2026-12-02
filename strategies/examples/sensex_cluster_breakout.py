@@ -293,6 +293,18 @@ BREADTH_MIN_STOCKS = 40             # skip the signal if fewer quotes are readab
 BOOKS = ("boxatr", "boxatr_add")   # base lot, then the add-on lot
 BASE_BOOK, ADD_BOOK = "boxatr", "boxatr_add"
 MAX_ADDS = 1                        # add-on lots per campaign
+# Push the base stop (user, 2026-12-02): once the add-on lot opens, the base
+# lot's stop is tightened to the add-on's initial stop (the second box edge
+# or 2.5x ATR), never loosened. Not backtested. Revert: False.
+PUSH_BASE_STOP_TO_ADD = True
+# Lock and step (user, 2026-12-02), SENSEX only, not backtested:
+# - after the add-on fills, once the base lot is BASE_LOCK_AFTER_ADD_PTS in profit
+#   (best price since the add-on entry), its stop locks at entry +/- that many points;
+# - the add-on lot's stop moves ADD_STEP_PTS forward for every ADD_STEP_PTS the
+#   index moves its way (best price), from its initial stop.
+# Both only tighten; the 0.5% trail still applies. Revert: None.
+BASE_LOCK_AFTER_ADD_PTS = 50.0
+ADD_STEP_PTS = 50.0
 ITM_POINTS = 100                    # strike this far in the money; was ATM until 2026-09-29
 
 SESSION_OPEN = dtime(9, 15)
@@ -1188,6 +1200,12 @@ def advance_legs(name: str, pos: dict) -> None:
             new = max(new, floor) if long else min(new, floor)
         if BREAKEVEN_AT_PTS is not None and pos["mfe"] >= BREAKEVEN_AT_PTS:
             new = max(new, entry) if long else min(new, entry)
+        if name == ADD_BOOK and ADD_STEP_PTS and pos.get("risk"):
+            steps = int(pos["mfe"] // ADD_STEP_PTS)
+            if steps >= 1:
+                first = entry - float(pos["risk"]) if long else entry + float(pos["risk"])
+                moved = first + steps * ADD_STEP_PTS if long else first - steps * ADD_STEP_PTS
+                new = max(new, moved) if long else min(new, moved)
         if new != stop:
             log(f"[{name}] {leg_name} stop: best +{pos['mfe']:.2f} pts, {stop:.2f} -> {new:.2f}")
             leg["stop"] = new
@@ -1452,6 +1470,47 @@ def manage(client, name: str, book: dict, frame: pd.DataFrame) -> None:
     advance_legs(name, pos)
 
 
+def push_base_stop(books: dict, frame: pd.DataFrame) -> None:
+    """Tighten the base lot's stops to the add-on lot's initial stop.
+
+    Runs every cycle while both lots are open in the same direction, so a
+    restart re-applies it. Only tightens; the trail keeps working from there.
+    """
+    bpos = books.get(BASE_BOOK, {}).get("position")
+    apos = books.get(ADD_BOOK, {}).get("position")
+    if bpos and apos and bpos["direction"] == apos["direction"] and not bpos.get("add_bar"):
+        bpos["add_bar"] = apos["entry_bar"]
+    if bpos and bpos.get("add_bar") and BASE_LOCK_AFTER_ADD_PTS:
+        long = bpos["direction"] == "long"
+        entry = float(bpos["entry"])
+        since = frame[frame.index >= pd.Timestamp(bpos["add_bar"])]
+        if not since.empty:
+            best = (float(since["high"].max()) - entry) if long else (entry - float(since["low"].min()))
+            if best >= BASE_LOCK_AFTER_ADD_PTS:
+                floor = entry + BASE_LOCK_AFTER_ADD_PTS if long else entry - BASE_LOCK_AFTER_ADD_PTS
+                for leg_name, leg in position_legs(bpos).items():
+                    stop = float(leg["stop"])
+                    new = max(stop, floor) if long else min(stop, floor)
+                    if new != stop:
+                        log(f"[{BASE_BOOK}] {leg_name} stop locked +{BASE_LOCK_AFTER_ADD_PTS:g} after the "
+                            f"add-on (best +{best:.2f} since it): {stop:.2f} -> {new:.2f}")
+                        leg["stop"] = new
+                sync_position(bpos)
+    if not PUSH_BASE_STOP_TO_ADD:
+        return
+    if not bpos or not apos or bpos["direction"] != apos["direction"]:
+        return
+    long = bpos["direction"] == "long"
+    add_stop = (float(apos["entry"]) - float(apos["risk"])) if long else (float(apos["entry"]) + float(apos["risk"]))
+    for leg_name, leg in position_legs(bpos).items():
+        stop = float(leg["stop"])
+        new = max(stop, add_stop) if long else min(stop, add_stop)
+        if new != stop:
+            log(f"[{BASE_BOOK}] {leg_name} stop pushed to the add-on stop: {stop:.2f} -> {new:.2f}")
+            leg["stop"] = new
+    sync_position(bpos)
+
+
 def open_books(state: dict) -> list[tuple[str, dict]]:
     return [(n, b) for n, b in state["books"].items() if b.get("position")]
 
@@ -1521,6 +1580,7 @@ def cycle(client, state: dict) -> dict:
 
     for name, book in books.items():
         manage(client, name, book, frame)
+    push_base_stop(books, frame)
 
     # Shared per cycle, so every book sees the same quotes. ATR is read every
     # bar (prior sessions fetched once a day) so the log shows it even on days
@@ -1676,6 +1736,7 @@ def cycle(client, state: dict) -> dict:
         if is_add:
             base["adds"] = base.get("adds", 0) + 1
             base["add_from"] = position["entry_bar"]
+            push_base_stop(books, frame)
         else:
             book["adds"] = 0
             book["add_from"] = position["entry_bar"]
