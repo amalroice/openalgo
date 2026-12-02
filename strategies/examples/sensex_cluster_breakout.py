@@ -83,6 +83,9 @@ trades win once real stop slippage is paid. ATR is Wilder's (EWM alpha 1/14)
 over the true range, carried across days, warmed on ATR_WARMUP_DAYS prior
 sessions fetched once a day, as the backtest computes it.
 
+2026-12-02 (user, final): trail 0.5% in 0.2% steps -> 0.4% in 0.1% steps. Pyramid 10y
+backtest: PF 1.39 both, Rs 11.51L -> 10.91L, maxDD -1.08L -> -77k, better in 7 of
+11 years; last 2y PF 1.57 -> 1.66, Rs 3.75L -> 4.14L.
 2026-10-04: BOX_ATR_MAX 2.0 -> 3.0 and TRAIL_STEP_PCT 0.1% -> 0.2%, replayed
 on the 650-session gated window (2024-01-08..2026-09-15, 10 pts a trade):
 
@@ -159,8 +162,8 @@ INTERVAL = "5m"
 
 MIN_CANDLES = 4                     # cluster length before a breakout counts
 BOX_PCT = 0.0025                    # box height as a fraction of price (0.25%)
-TRAIL_DIST_PCT = 0.005              # stop distance behind the best price
-TRAIL_STEP_PCT = 0.002              # the stop moves once per step of this size
+TRAIL_DIST_PCT = 0.004              # stop distance behind the best price; 0.5% until 2026-12-02
+TRAIL_STEP_PCT = 0.001              # the stop moves once per step of this size; 0.2% until 2026-12-02
 MAX_TRADES_PER_DAY = 2
 BREAKEVEN_AT_PTS = None             # was 120 on 2026-09-29 only; costs points at every level tested
 # "Two locks" plus gap sizing, user's request 2026-10-31. Every lot rides the
