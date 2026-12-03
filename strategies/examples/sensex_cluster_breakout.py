@@ -295,7 +295,7 @@ BREADTH_MIN_STOCKS = 40             # skip the signal if fewer quotes are readab
 # (2 lots). Ran as a paper copy from 2026-11-20. Revert: BOOKS = ("boxatr",).
 BOOKS = ("boxatr", "boxatr_add")   # base lot, then the add-on lot
 BASE_BOOK, ADD_BOOK = "boxatr", "boxatr_add"
-MAX_ADDS = 1                        # add-on lots per campaign
+MAX_ADDS = 0                        # add-on lots per campaign; 0 = pyramid OFF (user 2026-12-03, 1 lot only)
 ITM_POINTS = 100                    # strike this far in the money; was ATM until 2026-09-29
 
 SESSION_OPEN = dtime(9, 15)
