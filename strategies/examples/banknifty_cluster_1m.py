@@ -89,6 +89,8 @@ VIX_MIN = 13.0                      # India VIX must be above this
 VIX_MAX = 16.0                      # and at or below this (added 2026-12-02, 2020-26 PF 1.28 -> 1.64)
 MIN_BAR_ATR = 1.5                   # signal bar range >= this x ATR
 MIN_DAY_POSITION = 0.5              # close in the trade-side part of today's range
+MAX_PRIOR_MOVE_PCT = 0.6            # skip if BANKNIFTY already ran this % its way today (short: from the
+                                    # day high, long: from the day low); user 2026-12-04, None = off
 MIN_BOX_ATR = 1.08                  # box height >= this x ATR (thin boxes were noise)
 MAX_BOX_ATR = 2.0                   # box height <= this x ATR
 MAX_INITIAL_RISK_ATR = 2.5          # R = entry to box edge, capped at this x ATR
@@ -379,6 +381,24 @@ def day_position(frame: pd.DataFrame, long: bool) -> float | None:
     return pos if long else 1.0 - pos
 
 
+def prior_move_pct(frame: pd.DataFrame, long: bool) -> float | None:
+    """How far, in %, the index has already run the trade's way today.
+
+    Args:
+        frame: today's completed bars, the breakout bar last.
+        long: True measures up from the day's low, False down from its high.
+
+    Returns:
+        The move from the day's opposite extreme to the last close, None if unreadable.
+    """
+    close = float(frame["close"].iloc[-1])
+    if long:
+        low = float(frame["low"].min())
+        return (close - low) / low * 100 if low > 0 else None
+    high = float(frame["high"].max())
+    return (high - close) / high * 100 if high > 0 else None
+
+
 # =============================================================================
 # STATE
 # =============================================================================
@@ -582,6 +602,12 @@ def cycle(client, state: dict) -> dict:
             why.append(f"box {box / atr:.2f}x ATR outside {MIN_BOX_ATR:g}-{MAX_BOX_ATR:g}")
     if dpos is None or dpos < MIN_DAY_POSITION:
         why.append(f"day position {dpos if dpos is None else round(dpos, 2)} < {MIN_DAY_POSITION:g}")
+    if MAX_PRIOR_MOVE_PCT is not None:
+        moved = prior_move_pct(frame, long)
+        if moved is None or moved >= MAX_PRIOR_MOVE_PCT:
+            shown_mv = "unreadable" if moved is None else f"{moved:.2f}%"
+            why.append(f"already moved {shown_mv} from the day's {'low' if long else 'high'} "
+                       f">= {MAX_PRIOR_MOVE_PCT:g}%")
     if vix is None or not VIX_MIN < vix <= VIX_MAX:
         why.append(f"VIX {vix} not in ({VIX_MIN:g}, {VIX_MAX:g}]")
     head = (f"bar {bar_time:%H:%M} close {close:.2f} | {sig['direction'].upper()} breakout of {ctext}"

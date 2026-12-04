@@ -281,6 +281,11 @@ MIN_CLOSE_LOCATION = None
 # sx60/verify.py (research.py, search.py).
 MIN_BAR_ATR = 0.743
 MIN_DAY_POSITION = 0.504
+# Already-moved block (user, 2026-12-04): skip the breakout if SENSEX has
+# already run MAX_PRIOR_MOVE_PCT or more its way today, measured from the
+# day's opposite extreme so far to the breakout bar's close (short: down from
+# the day high, long: up from the day low). None switches it off.
+MAX_PRIOR_MOVE_PCT = 0.6
 ATR_PERIOD = 14
 ATR_WARMUP_DAYS = 10                # calendar days of prior bars for the ATR
 BREADTH_MIN_STOCKS = 40             # skip the signal if fewer quotes are readable
@@ -621,6 +626,24 @@ def day_position(frame: pd.DataFrame, long: bool) -> float | None:
     if not high > low:
         return None
     return (close - low) / (high - low) if long else (high - close) / (high - low)
+
+
+def prior_move_pct(frame: pd.DataFrame, long: bool) -> float | None:
+    """How far, in %, the index has already run the trade's way today.
+
+    Args:
+        frame: today's completed bars, the breakout bar last.
+        long: True measures up from the day's low, False down from its high.
+
+    Returns:
+        The move from the day's opposite extreme to the last close, None if unreadable.
+    """
+    close = float(frame["close"].iloc[-1])
+    if long:
+        low = float(frame["low"].min())
+        return (close - low) / low * 100 if low > 0 else None
+    high = float(frame["high"].max())
+    return (high - close) / high * 100 if high > 0 else None
 
 
 def scan(frame: pd.DataFrame, start: int) -> tuple[dict | None, dict | None]:
@@ -1625,6 +1648,14 @@ def cycle(client, state: dict) -> dict:
                 shown_pos = "unreadable" if dpos is None else f"{dpos:.2f}"
                 log(f"[{name}] {side} breakout skipped: close sits {shown_pos} of the way to the day's "
                     f"{'high' if side == 'long' else 'low'}, needs {MIN_DAY_POSITION:g}")
+                continue
+
+        if MAX_PRIOR_MOVE_PCT is not None:
+            moved = prior_move_pct(frame, side == "long")
+            if moved is None or moved >= MAX_PRIOR_MOVE_PCT:
+                shown_mv = "unreadable" if moved is None else f"{moved:.2f}%"
+                log(f"[{name}] {side} breakout skipped: SENSEX already moved {shown_mv} its way from the day's "
+                    f"{'low' if side == 'long' else 'high'}, limit {MAX_PRIOR_MOVE_PCT:g}%")
                 continue
 
         long = side == "long"
