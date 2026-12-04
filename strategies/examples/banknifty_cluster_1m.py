@@ -13,7 +13,7 @@ Rule (long; short is the mirror):
        fit, the oldest candles drop off until the rest fit.
     2. Signal: the first candle that CLOSES above the box (short: below it).
     3. Gates at the signal bar, all required:
-         India VIX above VIX_MIN (13) and at or below VIX_MAX (16); upper cap added 2026-12-02
+         India VIX above VIX_MIN (13) and at or below VIX_MAX (no cap from 2026-12-04; 16 from 2026-12-02)
          signal bar range >= MIN_BAR_ATR (1.5) x ATR(14, 1m)
          close in the trade-side part of today's range so far >= MIN_DAY_POSITION (0.5)
          box height between MIN_BOX_ATR (1.08) and MAX_BOX_ATR (2.0) x ATR
@@ -86,7 +86,7 @@ INTERVAL = "1m"
 MIN_CANDLES = 4                     # cluster length before a breakout counts
 BOX_PCT = 0.0012                    # box height as a fraction of price (0.12%)
 VIX_MIN = 13.0                      # India VIX must be above this
-VIX_MAX = 16.0                      # and at or below this (added 2026-12-02, 2020-26 PF 1.28 -> 1.64)
+VIX_MAX = float("inf")              # no upper cap from 2026-12-04 (user; 1y test: VIX>13 + 0.6 rule PF 1.23 vs 1.05 with the 16 cap); was 16.0 from 2026-12-02
 MIN_BAR_ATR = 1.5                   # signal bar range >= this x ATR
 MIN_DAY_POSITION = 0.5              # close in the trade-side part of today's range
 MAX_PRIOR_MOVE_PCT = 0.6            # skip if BANKNIFTY already ran this % its way today (short: from the
