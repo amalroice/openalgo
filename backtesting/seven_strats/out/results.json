@@ -1,0 +1,1373 @@
+{
+ "common_window": [
+  "2020-10-01",
+  "2026-12-04"
+ ],
+ "strategies": {
+  "NIFTY 2-candle": {
+   "full": {
+    "trades": 518,
+    "win%": 49.8,
+    "PF": 1.81,
+    "net_rs": 476337,
+    "avg_rs": 920,
+    "max_dd_rs": -35730,
+    "loss_streak": 7,
+    "per_week": 0.98
+   },
+   "first": "2016-10-06",
+   "last": "2026-12-01",
+   "note": "Filters (slope, past-line, colour, VIX, start time) chosen on all of 2016-10..2026-11; no untouched history exists. Forward days only.",
+   "freeze": "2026-11-12",
+   "split_window": "2023-01-01..2026-11-12",
+   "split": {
+    "trades": 234,
+    "win%": 55.1,
+    "PF": 2.65,
+    "net_rs": 399214,
+    "avg_rs": 1706,
+    "max_dd_rs": -19494,
+    "loss_streak": 6
+   },
+   "forward": {
+    "trades": 5,
+    "win%": 40.0,
+    "PF": 0.36,
+    "net_rs": -7533,
+    "avg_rs": -1507,
+    "max_dd_rs": -8726,
+    "loss_streak": 2
+   },
+   "forward_window": "after 2026-11-12"
+  },
+  "SENSEX cluster": {
+   "full": {
+    "trades": 825,
+    "win%": 39.6,
+    "PF": 1.29,
+    "net_rs": 318156,
+    "avg_rs": 386,
+    "max_dd_rs": -59736,
+    "loss_streak": 11,
+    "per_week": 1.56
+   },
+   "first": "2016-10-06",
+   "last": "2026-11-30",
+   "note": "Filter A chosen on 2016-22 (test 2023-26), but box, 12:30, close-location, trail and 0.6% rule were added later on the full history. No clean data; SENSEX 5m history starts 2016-10.",
+   "freeze": "2026-12-04",
+   "split_window": "2023-01-01..2026-12-01",
+   "split": {
+    "trades": 237,
+    "win%": 43.9,
+    "PF": 1.62,
+    "net_rs": 240927,
+    "avg_rs": 1017,
+    "max_dd_rs": -37492,
+    "loss_streak": 6
+   },
+   "forward": {
+    "trades": 0,
+    "win%": null,
+    "PF": null,
+    "net_rs": 0,
+    "avg_rs": null,
+    "max_dd_rs": 0,
+    "loss_streak": 0
+   },
+   "forward_window": "after 2026-12-04"
+  },
+  "BANKNIFTY CPR": {
+   "full": {
+    "trades": 800,
+    "win%": 58.9,
+    "PF": 1.62,
+    "net_rs": 733410,
+    "avg_rs": 917,
+    "max_dd_rs": -42263,
+    "loss_streak": 8,
+    "per_week": 1.5
+   },
+   "first": "2016-09-15",
+   "last": "2026-12-04",
+   "note": "Rules chosen 2016-22, judged 2023-26; VIX 12-25 band added 2026-11-26 on the full history. Six-bank VWAP and VIX not available before 2016.",
+   "freeze": "2026-11-26",
+   "split_window": "2023-01-01..2026-11-26",
+   "split": {
+    "trades": 254,
+    "win%": 63.4,
+    "PF": 1.97,
+    "net_rs": 397382,
+    "avg_rs": 1564,
+    "max_dd_rs": -24892,
+    "loss_streak": 7
+   },
+   "forward": {
+    "trades": 4,
+    "win%": 50.0,
+    "PF": 0.87,
+    "net_rs": -1844,
+    "avg_rs": -461,
+    "max_dd_rs": -8243,
+    "loss_streak": 1
+   },
+   "forward_window": "after 2026-11-26"
+  },
+  "BANKNIFTY 1m cluster": {
+   "full": {
+    "trades": 495,
+    "win%": 57.6,
+    "PF": 1.32,
+    "net_rs": 160066,
+    "avg_rs": 323,
+    "max_dd_rs": -52793,
+    "loss_streak": 6,
+    "per_week": 1.56
+   },
+   "first": "2020-10-26",
+   "last": "2026-11-27",
+   "note": "Built on 1m data 2020-10..2026-11. 2017-01..2020-09 1m history was fetched for this study and never seen. Last 200 trades used.",
+   "freeze": "2026-12-04",
+   "split_window": "2024-01-01..2026-11-30",
+   "split": {
+    "trades": 243,
+    "win%": 62.1,
+    "PF": 1.43,
+    "net_rs": 122960,
+    "avg_rs": 506,
+    "max_dd_rs": -41244,
+    "loss_streak": 6
+   },
+   "forward": {
+    "trades": 0,
+    "win%": null,
+    "PF": null,
+    "net_rs": 0,
+    "avg_rs": null,
+    "max_dd_rs": 0,
+    "loss_streak": 0
+   },
+   "forward_window": "after 2026-12-04",
+   "clean_window": "2018-06-06..2020-09-18",
+   "clean": {
+    "trades": 200,
+    "win%": 30.0,
+    "PF": 0.6,
+    "net_rs": -55334,
+    "avg_rs": -277,
+    "max_dd_rs": -73375,
+    "loss_streak": 26
+   },
+   "clean_by_year": {
+    "2018": "0.01 (41)",
+    "2019": "0.50 (116)",
+    "2020": "1.31 (43)"
+   },
+   "insample_for_clean": {
+    "trades": 495,
+    "win%": 57.6,
+    "PF": 1.32,
+    "net_rs": 160066,
+    "avg_rs": 323,
+    "max_dd_rs": -52793,
+    "loss_streak": 6
+   }
+  },
+  "NIFTY trend-day": {
+   "full": {
+    "trades": 868,
+    "win%": 49.5,
+    "PF": 1.43,
+    "net_rs": 613945,
+    "avg_rs": 707,
+    "max_dd_rs": -46936,
+    "loss_streak": 7,
+    "per_week": 1.53
+   },
+   "first": "2016-01-21",
+   "last": "2026-12-03",
+   "note": "Plain book chosen on train 2016-23 only (test 2024-26 kept aside), and 2015 NIFTY 5m was fetched for this study and never seen.",
+   "freeze": "2026-12-05",
+   "split_window": "2024-01-01..2026-12-04",
+   "split": {
+    "trades": 254,
+    "win%": 52.0,
+    "PF": 1.49,
+    "net_rs": 258915,
+    "avg_rs": 1019,
+    "max_dd_rs": -46936,
+    "loss_streak": 7
+   },
+   "forward": {
+    "trades": 0,
+    "win%": null,
+    "PF": null,
+    "net_rs": 0,
+    "avg_rs": null,
+    "max_dd_rs": 0,
+    "loss_streak": 0
+   },
+   "forward_window": "after 2026-12-05",
+   "clean_window": "2015-01-28..2015-12-21",
+   "clean": {
+    "trades": 73,
+    "win%": 54.8,
+    "PF": 1.76,
+    "net_rs": 53084,
+    "avg_rs": 727,
+    "max_dd_rs": -11087,
+    "loss_streak": 4
+   },
+   "clean_by_year": {
+    "2015": "1.76 (73)"
+   },
+   "insample_for_clean": {
+    "trades": 868,
+    "win%": 49.5,
+    "PF": 1.43,
+    "net_rs": 613945,
+    "avg_rs": 707,
+    "max_dd_rs": -46936,
+    "loss_streak": 7
+   }
+  },
+  "Afternoon momentum": {
+   "full": {
+    "trades": 2204,
+    "win%": 51.4,
+    "PF": 1.59,
+    "net_rs": 2043866,
+    "avg_rs": 927,
+    "max_dd_rs": -85817,
+    "loss_streak": 11,
+    "per_week": 3.89
+   },
+   "first": "2016-01-21",
+   "last": "2026-12-04",
+   "note": "Rule chosen on train 2016-23; test 2024-26 was used to pick the two indices, so it is only semi-clean. No pre-2016 NXT50 / MIDCP data.",
+   "freeze": "2026-12-06",
+   "split_window": "2024-01-01..2026-12-04",
+   "split": {
+    "trades": 816,
+    "win%": 53.1,
+    "PF": 1.52,
+    "net_rs": 987706,
+    "avg_rs": 1210,
+    "max_dd_rs": -85817,
+    "loss_streak": 11
+   },
+   "forward": {
+    "trades": 0,
+    "win%": null,
+    "PF": null,
+    "net_rs": 0,
+    "avg_rs": null,
+    "max_dd_rs": 0,
+    "loss_streak": 0
+   },
+   "forward_window": "after 2026-12-06"
+  },
+  "VIX straddle": {
+   "full": {
+    "trades": 1839,
+    "win%": 61.3,
+    "PF": 1.39,
+    "net_rs": 423062,
+    "avg_rs": 230,
+    "max_dd_rs": -37276,
+    "loss_streak": 7,
+    "per_week": 3.47
+   },
+   "first": "2016-10-03",
+   "last": "2026-12-03",
+   "note": "Rule and day filter chosen on 2024-12..2026-12; 2016-10..2024-11 untouched. Premiums are Black-Scholes at IV = VIX (no real option history).",
+   "freeze": "2026-12-06",
+   "split_window": "2016-10-01..2024-11-30",
+   "split": {
+    "trades": 1531,
+    "win%": 60.2,
+    "PF": 1.3,
+    "net_rs": 260436,
+    "avg_rs": 170,
+    "max_dd_rs": -37276,
+    "loss_streak": 7
+   },
+   "forward": {
+    "trades": 0,
+    "win%": null,
+    "PF": null,
+    "net_rs": 0,
+    "avg_rs": null,
+    "max_dd_rs": 0,
+    "loss_streak": 0
+   },
+   "forward_window": "after 2026-12-06",
+   "clean_window": "2016-10-03..2024-11-28",
+   "clean": {
+    "trades": 1531,
+    "win%": 60.2,
+    "PF": 1.3,
+    "net_rs": 260436,
+    "avg_rs": 170,
+    "max_dd_rs": -37276,
+    "loss_streak": 7
+   },
+   "clean_by_year": {
+    "2016": "0.66 (39)",
+    "2017": "0.79 (190)",
+    "2018": "0.90 (182)",
+    "2019": "1.09 (182)",
+    "2020": "1.60 (190)",
+    "2021": "1.68 (191)",
+    "2022": "1.70 (195)",
+    "2023": "1.10 (196)",
+    "2024": "1.23 (166)"
+   },
+   "insample_for_clean": {
+    "trades": 308,
+    "win%": 66.9,
+    "PF": 1.75,
+    "net_rs": 162626,
+    "avg_rs": 528,
+    "max_dd_rs": -17057,
+    "loss_streak": 5
+   }
+  }
+ },
+ "mc_trades": {
+  "NIFTY 2-candle": {
+   "actual_dd": -35730,
+   "actual_streak": 7,
+   "dd_p50": -31744,
+   "dd_p95": -49794,
+   "dd_p99": -60515,
+   "streak_p50": 7,
+   "streak_p95": 11,
+   "streak_p99": 13,
+   "boot_dd_p95": -53155,
+   "boot_dd_p99": -68049,
+   "boot_net_p5": 268461,
+   "boot_net_p50": 432344,
+   "boot_loss_prob%": 0.0
+  },
+  "SENSEX cluster": {
+   "actual_dd": -59736,
+   "actual_streak": 11,
+   "dd_p50": -53015,
+   "dd_p95": -83890,
+   "dd_p99": -101241,
+   "streak_p50": 11,
+   "streak_p95": 15,
+   "streak_p99": 18,
+   "boot_dd_p95": -94264,
+   "boot_dd_p99": -120674,
+   "boot_net_p5": 113957,
+   "boot_net_p50": 296932,
+   "boot_loss_prob%": 0.24
+  },
+  "BANKNIFTY CPR": {
+   "actual_dd": -42263,
+   "actual_streak": 8,
+   "dd_p50": -40096,
+   "dd_p95": -61188,
+   "dd_p99": -74172,
+   "streak_p50": 6,
+   "streak_p95": 9,
+   "streak_p99": 10,
+   "boot_dd_p95": -64361,
+   "boot_dd_p99": -79512,
+   "boot_net_p5": 448025,
+   "boot_net_p50": 637228,
+   "boot_loss_prob%": 0.0
+  },
+  "BANKNIFTY 1m cluster": {
+   "actual_dd": -52793,
+   "actual_streak": 6,
+   "dd_p50": -62351,
+   "dd_p95": -99606,
+   "dd_p99": -119884,
+   "streak_p50": 6,
+   "streak_p95": 9,
+   "streak_p99": 11,
+   "boot_dd_p95": -118506,
+   "boot_dd_p99": -152908,
+   "boot_net_p5": -9691,
+   "boot_net_p50": 156658,
+   "boot_loss_prob%": 6.21
+  },
+  "NIFTY trend-day": {
+   "actual_dd": -46936,
+   "actual_streak": 7,
+   "dd_p50": -71956,
+   "dd_p95": -112530,
+   "dd_p99": -135085,
+   "streak_p50": 8,
+   "streak_p95": 12,
+   "streak_p99": 14,
+   "boot_dd_p95": -128492,
+   "boot_dd_p99": -163590,
+   "boot_net_p5": 130968,
+   "boot_net_p50": 350451,
+   "boot_loss_prob%": 0.42
+  },
+  "Afternoon momentum": {
+   "actual_dd": -85817,
+   "actual_streak": 11,
+   "dd_p50": -76706,
+   "dd_p95": -115229,
+   "dd_p99": -140577,
+   "streak_p50": 9,
+   "streak_p95": 13,
+   "streak_p99": 15,
+   "boot_dd_p95": -120061,
+   "boot_dd_p99": -149331,
+   "boot_net_p5": 1184182,
+   "boot_net_p50": 1599236,
+   "boot_loss_prob%": 0.0
+  },
+  "VIX straddle": {
+   "actual_dd": -28255,
+   "actual_streak": 5,
+   "dd_p50": -26239,
+   "dd_p95": -39970,
+   "dd_p99": -48622,
+   "streak_p50": 6,
+   "streak_p95": 8,
+   "streak_p99": 10,
+   "boot_dd_p95": -42064,
+   "boot_dd_p99": -53084,
+   "boot_net_p5": 295102,
+   "boot_net_p50": 413419,
+   "boot_loss_prob%": 0.0
+  }
+ },
+ "mc_portfolio": {
+  "days": 1612,
+  "actual_dd": -116060,
+  "shuffle_dd_p50": -109892,
+  "shuffle_dd_p95": -162922,
+  "shuffle_dd_p99": -193883,
+  "boot_dd_p50": -110335,
+  "boot_dd_p95": -168672,
+  "boot_dd_p99": -203854,
+  "boot_net_p5": 3104299,
+  "boot_net_p50": 3880741,
+  "boot_net_p95": 4691669,
+  "boot_loss_prob%": 0.0,
+  "worst_21day_p50": -61804,
+  "worst_21day_p95": -96184,
+  "losing_day_streak_actual": 8,
+  "losing_day_streak_p95": 12
+ },
+ "combined": {
+  "trade_PF": 1.54,
+  "day_PF": 2.0,
+  "trades": 5020,
+  "net_rs": 3889360,
+  "max_dd_rs": -116060,
+  "max_dd_when": "2026-05-05",
+  "months": 75,
+  "months_positive": 61,
+  "months_positive%": 81.3,
+  "worst_month": [
+   "2026-12",
+   -37520
+  ],
+  "best_month": [
+   "2025-01",
+   193934
+  ],
+  "avg_month": 51892,
+  "median_month": 47870,
+  "years": {
+   "2020": 191804,
+   "2021": 365806,
+   "2022": 528927,
+   "2023": 308589,
+   "2024": 821714,
+   "2025": 865793,
+   "2026": 809259
+  },
+  "per_strategy_window": {
+   "NIFTY 2-candle": {
+    "trades": 399,
+    "win%": 50.6,
+    "PF": 1.94,
+    "net_rs": 434512,
+    "avg_rs": 1089,
+    "max_dd_rs": -35730,
+    "loss_streak": 7
+   },
+   "SENSEX cluster": {
+    "trades": 501,
+    "win%": 39.9,
+    "PF": 1.38,
+    "net_rs": 296274,
+    "avg_rs": 591,
+    "max_dd_rs": -59736,
+    "loss_streak": 11
+   },
+   "BANKNIFTY CPR": {
+    "trades": 492,
+    "win%": 60.6,
+    "PF": 1.78,
+    "net_rs": 636531,
+    "avg_rs": 1294,
+    "max_dd_rs": -42263,
+    "loss_streak": 8
+   },
+   "BANKNIFTY 1m cluster": {
+    "trades": 495,
+    "win%": 57.6,
+    "PF": 1.32,
+    "net_rs": 160066,
+    "avg_rs": 323,
+    "max_dd_rs": -52793,
+    "loss_streak": 6
+   },
+   "NIFTY trend-day": {
+    "trades": 508,
+    "win%": 48.6,
+    "PF": 1.34,
+    "net_rs": 350346,
+    "avg_rs": 690,
+    "max_dd_rs": -46936,
+    "loss_streak": 7
+   },
+   "Afternoon momentum": {
+    "trades": 1519,
+    "win%": 51.7,
+    "PF": 1.56,
+    "net_rs": 1597472,
+    "avg_rs": 1052,
+    "max_dd_rs": -53341,
+    "loss_streak": 9
+   },
+   "VIX straddle": {
+    "trades": 1106,
+    "win%": 65.2,
+    "PF": 1.55,
+    "net_rs": 414159,
+    "avg_rs": 374,
+    "max_dd_rs": -28255,
+    "loss_streak": 5
+   }
+  },
+  "monthly_positive_by_strategy%": {
+   "NIFTY 2-candle": 49.3,
+   "SENSEX cluster": 46.7,
+   "BANKNIFTY CPR": 69.3,
+   "BANKNIFTY 1m cluster": 40.0,
+   "NIFTY trend-day": 62.7,
+   "Afternoon momentum": 70.7,
+   "VIX straddle": 76.0
+  }
+ },
+ "correlation": {
+  "daily": {
+   "NIFTY 2-candle": {
+    "NIFTY 2-candle": 1.0,
+    "SENSEX cluster": 0.23,
+    "BANKNIFTY CPR": -0.01,
+    "BANKNIFTY 1m cluster": 0.06,
+    "NIFTY trend-day": 0.28,
+    "Afternoon momentum": 0.16,
+    "VIX straddle": -0.2
+   },
+   "SENSEX cluster": {
+    "NIFTY 2-candle": 0.23,
+    "SENSEX cluster": 1.0,
+    "BANKNIFTY CPR": 0.05,
+    "BANKNIFTY 1m cluster": 0.13,
+    "NIFTY trend-day": 0.2,
+    "Afternoon momentum": 0.05,
+    "VIX straddle": -0.22
+   },
+   "BANKNIFTY CPR": {
+    "NIFTY 2-candle": -0.01,
+    "SENSEX cluster": 0.05,
+    "BANKNIFTY CPR": 1.0,
+    "BANKNIFTY 1m cluster": 0.04,
+    "NIFTY trend-day": 0.05,
+    "Afternoon momentum": -0.03,
+    "VIX straddle": -0.05
+   },
+   "BANKNIFTY 1m cluster": {
+    "NIFTY 2-candle": 0.06,
+    "SENSEX cluster": 0.13,
+    "BANKNIFTY CPR": 0.04,
+    "BANKNIFTY 1m cluster": 1.0,
+    "NIFTY trend-day": 0.16,
+    "Afternoon momentum": 0.14,
+    "VIX straddle": -0.18
+   },
+   "NIFTY trend-day": {
+    "NIFTY 2-candle": 0.28,
+    "SENSEX cluster": 0.2,
+    "BANKNIFTY CPR": 0.05,
+    "BANKNIFTY 1m cluster": 0.16,
+    "NIFTY trend-day": 1.0,
+    "Afternoon momentum": 0.33,
+    "VIX straddle": -0.21
+   },
+   "Afternoon momentum": {
+    "NIFTY 2-candle": 0.16,
+    "SENSEX cluster": 0.05,
+    "BANKNIFTY CPR": -0.03,
+    "BANKNIFTY 1m cluster": 0.14,
+    "NIFTY trend-day": 0.33,
+    "Afternoon momentum": 1.0,
+    "VIX straddle": -0.16
+   },
+   "VIX straddle": {
+    "NIFTY 2-candle": -0.2,
+    "SENSEX cluster": -0.22,
+    "BANKNIFTY CPR": -0.05,
+    "BANKNIFTY 1m cluster": -0.18,
+    "NIFTY trend-day": -0.21,
+    "Afternoon momentum": -0.16,
+    "VIX straddle": 1.0
+   }
+  },
+  "monthly": {
+   "NIFTY 2-candle": {
+    "NIFTY 2-candle": 1.0,
+    "SENSEX cluster": 0.21,
+    "BANKNIFTY CPR": 0.09,
+    "BANKNIFTY 1m cluster": 0.27,
+    "NIFTY trend-day": 0.11,
+    "Afternoon momentum": 0.1,
+    "VIX straddle": 0.12
+   },
+   "SENSEX cluster": {
+    "NIFTY 2-candle": 0.21,
+    "SENSEX cluster": 1.0,
+    "BANKNIFTY CPR": 0.09,
+    "BANKNIFTY 1m cluster": 0.15,
+    "NIFTY trend-day": 0.17,
+    "Afternoon momentum": 0.01,
+    "VIX straddle": -0.1
+   },
+   "BANKNIFTY CPR": {
+    "NIFTY 2-candle": 0.09,
+    "SENSEX cluster": 0.09,
+    "BANKNIFTY CPR": 1.0,
+    "BANKNIFTY 1m cluster": 0.14,
+    "NIFTY trend-day": 0.11,
+    "Afternoon momentum": 0.01,
+    "VIX straddle": -0.21
+   },
+   "BANKNIFTY 1m cluster": {
+    "NIFTY 2-candle": 0.27,
+    "SENSEX cluster": 0.15,
+    "BANKNIFTY CPR": 0.14,
+    "BANKNIFTY 1m cluster": 1.0,
+    "NIFTY trend-day": 0.05,
+    "Afternoon momentum": 0.01,
+    "VIX straddle": -0.28
+   },
+   "NIFTY trend-day": {
+    "NIFTY 2-candle": 0.11,
+    "SENSEX cluster": 0.17,
+    "BANKNIFTY CPR": 0.11,
+    "BANKNIFTY 1m cluster": 0.05,
+    "NIFTY trend-day": 1.0,
+    "Afternoon momentum": 0.18,
+    "VIX straddle": -0.07
+   },
+   "Afternoon momentum": {
+    "NIFTY 2-candle": 0.1,
+    "SENSEX cluster": 0.01,
+    "BANKNIFTY CPR": 0.01,
+    "BANKNIFTY 1m cluster": 0.01,
+    "NIFTY trend-day": 0.18,
+    "Afternoon momentum": 1.0,
+    "VIX straddle": 0.1
+   },
+   "VIX straddle": {
+    "NIFTY 2-candle": 0.12,
+    "SENSEX cluster": -0.1,
+    "BANKNIFTY CPR": -0.21,
+    "BANKNIFTY 1m cluster": -0.28,
+    "NIFTY trend-day": -0.07,
+    "Afternoon momentum": 0.1,
+    "VIX straddle": 1.0
+   }
+  },
+  "pairs": [
+   {
+    "a": "NIFTY 2-candle",
+    "b": "SENSEX cluster",
+    "days_both": 112,
+    "overlap%_of_smaller": 30.5,
+    "same_direction%": 62.5,
+    "daily_corr": 0.23,
+    "monthly_corr": 0.21,
+    "corr_on_shared_days": 0.74
+   },
+   {
+    "a": "NIFTY 2-candle",
+    "b": "BANKNIFTY CPR",
+    "days_both": 156,
+    "overlap%_of_smaller": 42.5,
+    "same_direction%": 42.9,
+    "daily_corr": -0.01,
+    "monthly_corr": 0.09,
+    "corr_on_shared_days": -0.06
+   },
+   {
+    "a": "NIFTY 2-candle",
+    "b": "BANKNIFTY 1m cluster",
+    "days_both": 114,
+    "overlap%_of_smaller": 31.1,
+    "same_direction%": 57.0,
+    "daily_corr": 0.06,
+    "monthly_corr": 0.27,
+    "corr_on_shared_days": 0.21
+   },
+   {
+    "a": "NIFTY 2-candle",
+    "b": "NIFTY trend-day",
+    "days_both": 104,
+    "overlap%_of_smaller": 28.3,
+    "same_direction%": 85.6,
+    "daily_corr": 0.28,
+    "monthly_corr": 0.11,
+    "corr_on_shared_days": 0.69
+   },
+   {
+    "a": "NIFTY 2-candle",
+    "b": "Afternoon momentum",
+    "days_both": 249,
+    "overlap%_of_smaller": 67.8,
+    "same_direction%": 72.7,
+    "daily_corr": 0.16,
+    "monthly_corr": 0.1,
+    "corr_on_shared_days": 0.31
+   },
+   {
+    "a": "NIFTY 2-candle",
+    "b": "VIX straddle",
+    "days_both": 255,
+    "overlap%_of_smaller": 69.5,
+    "same_direction%": null,
+    "daily_corr": -0.2,
+    "monthly_corr": 0.12,
+    "corr_on_shared_days": -0.49
+   },
+   {
+    "a": "SENSEX cluster",
+    "b": "BANKNIFTY CPR",
+    "days_both": 154,
+    "overlap%_of_smaller": 36.2,
+    "same_direction%": 57.1,
+    "daily_corr": 0.05,
+    "monthly_corr": 0.09,
+    "corr_on_shared_days": 0.15
+   },
+   {
+    "a": "SENSEX cluster",
+    "b": "BANKNIFTY 1m cluster",
+    "days_both": 190,
+    "overlap%_of_smaller": 49.6,
+    "same_direction%": 58.4,
+    "daily_corr": 0.13,
+    "monthly_corr": 0.15,
+    "corr_on_shared_days": 0.35
+   },
+   {
+    "a": "SENSEX cluster",
+    "b": "NIFTY trend-day",
+    "days_both": 101,
+    "overlap%_of_smaller": 23.7,
+    "same_direction%": 83.2,
+    "daily_corr": 0.2,
+    "monthly_corr": 0.17,
+    "corr_on_shared_days": 0.57
+   },
+   {
+    "a": "SENSEX cluster",
+    "b": "Afternoon momentum",
+    "days_both": 249,
+    "overlap%_of_smaller": 58.5,
+    "same_direction%": 71.1,
+    "daily_corr": 0.05,
+    "monthly_corr": 0.01,
+    "corr_on_shared_days": 0.1
+   },
+   {
+    "a": "SENSEX cluster",
+    "b": "VIX straddle",
+    "days_both": 358,
+    "overlap%_of_smaller": 84.0,
+    "same_direction%": null,
+    "daily_corr": -0.22,
+    "monthly_corr": -0.1,
+    "corr_on_shared_days": -0.45
+   },
+   {
+    "a": "BANKNIFTY CPR",
+    "b": "BANKNIFTY 1m cluster",
+    "days_both": 160,
+    "overlap%_of_smaller": 41.8,
+    "same_direction%": 66.9,
+    "daily_corr": 0.04,
+    "monthly_corr": 0.14,
+    "corr_on_shared_days": 0.1
+   },
+   {
+    "a": "BANKNIFTY CPR",
+    "b": "NIFTY trend-day",
+    "days_both": 170,
+    "overlap%_of_smaller": 36.6,
+    "same_direction%": 61.8,
+    "daily_corr": 0.05,
+    "monthly_corr": 0.11,
+    "corr_on_shared_days": 0.12
+   },
+   {
+    "a": "BANKNIFTY CPR",
+    "b": "Afternoon momentum",
+    "days_both": 306,
+    "overlap%_of_smaller": 65.9,
+    "same_direction%": 55.2,
+    "daily_corr": -0.03,
+    "monthly_corr": 0.01,
+    "corr_on_shared_days": -0.07
+   },
+   {
+    "a": "BANKNIFTY CPR",
+    "b": "VIX straddle",
+    "days_both": 335,
+    "overlap%_of_smaller": 72.2,
+    "same_direction%": null,
+    "daily_corr": -0.05,
+    "monthly_corr": -0.21,
+    "corr_on_shared_days": -0.09
+   },
+   {
+    "a": "BANKNIFTY 1m cluster",
+    "b": "NIFTY trend-day",
+    "days_both": 105,
+    "overlap%_of_smaller": 27.4,
+    "same_direction%": 69.5,
+    "daily_corr": 0.16,
+    "monthly_corr": 0.05,
+    "corr_on_shared_days": 0.33
+   },
+   {
+    "a": "BANKNIFTY 1m cluster",
+    "b": "Afternoon momentum",
+    "days_both": 241,
+    "overlap%_of_smaller": 62.9,
+    "same_direction%": 53.1,
+    "daily_corr": 0.14,
+    "monthly_corr": 0.01,
+    "corr_on_shared_days": 0.27
+   },
+   {
+    "a": "BANKNIFTY 1m cluster",
+    "b": "VIX straddle",
+    "days_both": 310,
+    "overlap%_of_smaller": 80.9,
+    "same_direction%": null,
+    "daily_corr": -0.18,
+    "monthly_corr": -0.28,
+    "corr_on_shared_days": -0.35
+   },
+   {
+    "a": "NIFTY trend-day",
+    "b": "Afternoon momentum",
+    "days_both": 436,
+    "overlap%_of_smaller": 85.8,
+    "same_direction%": 90.8,
+    "daily_corr": 0.33,
+    "monthly_corr": 0.18,
+    "corr_on_shared_days": 0.41
+   },
+   {
+    "a": "NIFTY trend-day",
+    "b": "VIX straddle",
+    "days_both": 317,
+    "overlap%_of_smaller": 62.4,
+    "same_direction%": null,
+    "daily_corr": -0.21,
+    "monthly_corr": -0.07,
+    "corr_on_shared_days": -0.41
+   },
+   {
+    "a": "Afternoon momentum",
+    "b": "VIX straddle",
+    "days_both": 706,
+    "overlap%_of_smaller": 69.3,
+    "same_direction%": null,
+    "daily_corr": -0.16,
+    "monthly_corr": 0.1,
+    "corr_on_shared_days": -0.22
+   }
+  ],
+  "avg_daily_corr": 0.039,
+  "individual_dd": {
+   "NIFTY 2-candle": -35730,
+   "SENSEX cluster": -59736,
+   "BANKNIFTY CPR": -42263,
+   "BANKNIFTY 1m cluster": -52793,
+   "NIFTY trend-day": -46936,
+   "Afternoon momentum": -85817,
+   "VIX straddle": -28255
+  },
+  "sum_individual_dd": -351530,
+  "combined_dd": -116060
+ },
+ "capital": {
+  "per_lot": {
+   "NIFTY 2-candle": 12727,
+   "SENSEX cluster": 16751,
+   "BANKNIFTY CPR": 44127,
+   "BANKNIFTY 1m cluster": 44127,
+   "NIFTY trend-day": 12727,
+   "Afternoon momentum": 39090,
+   "VIX straddle": 221154
+  },
+  "max_open_positions": 6,
+  "max_capital_blocked": 387588,
+  "max_capital_when": "2025-03-25 12:00:00",
+  "p95_daily_peak_capital": 328812,
+  "median_daily_peak_capital": 264618,
+  "days_by_max_open": {
+   "1": 227,
+   "2": 470,
+   "3": 489,
+   "4": 221,
+   "5": 70,
+   "6": 17
+  },
+  "trade_days": 1494,
+  "share_days_3plus_open%": 53.3
+ },
+ "scenarios": {
+  "A. All seven, index points (headline)": {
+   "trades": 5020,
+   "trade_PF": 1.54,
+   "day_PF": 2.0,
+   "net_rs": 3889360,
+   "max_dd_rs": -116060,
+   "mc_dd_p95": -170463,
+   "mc_dd_p99": -203068,
+   "months_positive%": 81.3,
+   "worst_month": -37520,
+   "net_per_year": 629973
+  },
+  "B. All seven, afternoon at 1% option spread": {
+   "trades": 5020,
+   "trade_PF": 1.46,
+   "day_PF": 1.87,
+   "net_rs": 2738708,
+   "max_dd_rs": -97102,
+   "mc_dd_p95": -144036,
+   "mc_dd_p99": -171390,
+   "months_positive%": 73.3,
+   "worst_month": -36746,
+   "net_per_year": 443598
+  },
+  "C. All seven, afternoon at 3% option spread": {
+   "trades": 5020,
+   "trade_PF": 1.23,
+   "day_PF": 1.4,
+   "net_rs": 1523400,
+   "max_dd_rs": -123061,
+   "mc_dd_p95": -242638,
+   "mc_dd_p99": -307568,
+   "months_positive%": 64.0,
+   "worst_month": -57684,
+   "net_per_year": 246750
+  },
+  "D. Five: without afternoon momentum and BANKNIFTY 1m": {
+   "trades": 3006,
+   "trade_PF": 1.55,
+   "day_PF": 1.96,
+   "net_rs": 2131822,
+   "max_dd_rs": -52459,
+   "mc_dd_p95": -95337,
+   "mc_dd_p99": -113742,
+   "months_positive%": 85.3,
+   "worst_month": -27618,
+   "net_per_year": 345298
+  },
+  "E. Four index-option strategies only (NF2C, SXCL, BNCPR, NFTD)": {
+   "trades": 1900,
+   "trade_PF": 1.56,
+   "day_PF": 1.74,
+   "net_rs": 1717663,
+   "max_dd_rs": -57572,
+   "mc_dd_p95": -121889,
+   "mc_dd_p99": -150624,
+   "months_positive%": 72.0,
+   "worst_month": -31797,
+   "net_per_year": 278216
+  }
+ },
+ "together": {
+  "k": 3,
+  "loss_days": 180,
+  "loss_days_net": -1526360,
+  "loss_days_loss_only": -2179908,
+  "loss_days_profit_same_day": 653548,
+  "loss_days_avg": -8480,
+  "worst_loss_days": [
+   {
+    "date": "2026-05-04",
+    "losers": 5,
+    "winners": 0,
+    "lost_by": "NF2C, SXCL, BNCPR, NFTD, AFTM",
+    "won_by": "",
+    "loss_rs": -33443,
+    "profit_rs": 0,
+    "day_net_rs": -33443
+   },
+   {
+    "date": "2025-04-25",
+    "losers": 3,
+    "winners": 0,
+    "lost_by": "BNCPR, NFTD, AFTM",
+    "won_by": "",
+    "loss_rs": -28436,
+    "profit_rs": 0,
+    "day_net_rs": -28436
+   },
+   {
+    "date": "2026-12-03",
+    "losers": 4,
+    "winners": 0,
+    "lost_by": "BNCPR, NFTD, AFTM, STRD",
+    "won_by": "",
+    "loss_rs": -26887,
+    "profit_rs": 0,
+    "day_net_rs": -26887
+   },
+   {
+    "date": "2024-11-19",
+    "losers": 3,
+    "winners": 1,
+    "lost_by": "NFTD, AFTM, STRD",
+    "won_by": "BN1M",
+    "loss_rs": -27087,
+    "profit_rs": 381,
+    "day_net_rs": -26706
+   },
+   {
+    "date": "2025-03-12",
+    "losers": 3,
+    "winners": 0,
+    "lost_by": "NFTD, AFTM, STRD",
+    "won_by": "",
+    "loss_rs": -26117,
+    "profit_rs": 0,
+    "day_net_rs": -26117
+   },
+   {
+    "date": "2024-10-28",
+    "losers": 3,
+    "winners": 0,
+    "lost_by": "BNCPR, NFTD, AFTM",
+    "won_by": "",
+    "loss_rs": -25246,
+    "profit_rs": 0,
+    "day_net_rs": -25246
+   },
+   {
+    "date": "2022-09-28",
+    "losers": 4,
+    "winners": 1,
+    "lost_by": "NF2C, BNCPR, NFTD, AFTM",
+    "won_by": "STRD",
+    "loss_rs": -26019,
+    "profit_rs": 2341,
+    "day_net_rs": -23679
+   },
+   {
+    "date": "2024-11-11",
+    "losers": 3,
+    "winners": 0,
+    "lost_by": "NFTD, AFTM, STRD",
+    "won_by": "",
+    "loss_rs": -22904,
+    "profit_rs": 0,
+    "day_net_rs": -22904
+   },
+   {
+    "date": "2025-02-18",
+    "losers": 3,
+    "winners": 1,
+    "lost_by": "NF2C, SXCL, AFTM",
+    "won_by": "STRD",
+    "loss_rs": -24489,
+    "profit_rs": 1739,
+    "day_net_rs": -22750
+   },
+   {
+    "date": "2024-03-15",
+    "losers": 3,
+    "winners": 1,
+    "lost_by": "SXCL, BNCPR, AFTM",
+    "won_by": "STRD",
+    "loss_rs": -22483,
+    "profit_rs": 646,
+    "day_net_rs": -21837
+   },
+   {
+    "date": "2026-06-30",
+    "losers": 4,
+    "winners": 0,
+    "lost_by": "BNCPR, BN1M, NFTD, AFTM",
+    "won_by": "",
+    "loss_rs": -21744,
+    "profit_rs": 0,
+    "day_net_rs": -21744
+   },
+   {
+    "date": "2022-05-26",
+    "losers": 3,
+    "winners": 1,
+    "lost_by": "NFTD, AFTM, STRD",
+    "won_by": "BN1M",
+    "loss_rs": -21624,
+    "profit_rs": 71,
+    "day_net_rs": -21553
+   },
+   {
+    "date": "2024-09-20",
+    "losers": 3,
+    "winners": 0,
+    "lost_by": "NFTD, AFTM, STRD",
+    "won_by": "",
+    "loss_rs": -21540,
+    "profit_rs": 0,
+    "day_net_rs": -21540
+   },
+   {
+    "date": "2022-03-22",
+    "losers": 4,
+    "winners": 0,
+    "lost_by": "NF2C, SXCL, AFTM, STRD",
+    "won_by": "",
+    "loss_rs": -21452,
+    "profit_rs": 0,
+    "day_net_rs": -21452
+   },
+   {
+    "date": "2026-10-23",
+    "losers": 3,
+    "winners": 0,
+    "lost_by": "NFTD, AFTM, STRD",
+    "won_by": "",
+    "loss_rs": -20823,
+    "profit_rs": 0,
+    "day_net_rs": -20823
+   }
+  ],
+  "loss_by_count": [
+   {
+    "losers": 3,
+    "days": 140,
+    "net": -1014248,
+    "worst": -28436,
+    "best": 20814
+   },
+   {
+    "losers": 4,
+    "days": 37,
+    "net": -447700,
+    "worst": -26887,
+    "best": 3856
+   },
+   {
+    "losers": 5,
+    "days": 3,
+    "net": -64412,
+    "worst": -33443,
+    "best": -10822
+   }
+  ],
+  "win_days": 252,
+  "win_days_net": 4076770,
+  "win_days_profit_only": 4886224,
+  "best_win_days": [
+   {
+    "date": "2024-12-20",
+    "losers": 1,
+    "winners": 4,
+    "lost_by": "BNCPR",
+    "won_by": "NF2C, BN1M, NFTD, AFTM",
+    "loss_rs": -5644,
+    "profit_rs": 128312,
+    "day_net_rs": 122668
+   },
+   {
+    "date": "2022-05-04",
+    "losers": 2,
+    "winners": 4,
+    "lost_by": "BNCPR, STRD",
+    "won_by": "NF2C, BN1M, NFTD, AFTM",
+    "loss_rs": -3467,
+    "profit_rs": 79086,
+    "day_net_rs": 75619
+   },
+   {
+    "date": "2024-05-09",
+    "losers": 1,
+    "winners": 4,
+    "lost_by": "STRD",
+    "won_by": "SXCL, BN1M, NFTD, AFTM",
+    "loss_rs": -2712,
+    "profit_rs": 74717,
+    "day_net_rs": 72005
+   },
+   {
+    "date": "2026-03-19",
+    "losers": 0,
+    "winners": 3,
+    "lost_by": "",
+    "won_by": "NF2C, SXCL, AFTM",
+    "loss_rs": 0,
+    "profit_rs": 67916,
+    "day_net_rs": 67916
+   },
+   {
+    "date": "2026-01-20",
+    "losers": 1,
+    "winners": 4,
+    "lost_by": "STRD",
+    "won_by": "NF2C, BNCPR, NFTD, AFTM",
+    "loss_rs": -2465,
+    "profit_rs": 68715,
+    "day_net_rs": 66251
+   },
+   {
+    "date": "2020-12-21",
+    "losers": 2,
+    "winners": 4,
+    "lost_by": "BNCPR, STRD",
+    "won_by": "NF2C, BN1M, NFTD, AFTM",
+    "loss_rs": -4828,
+    "profit_rs": 70679,
+    "day_net_rs": 65851
+   },
+   {
+    "date": "2025-04-17",
+    "losers": 2,
+    "winners": 3,
+    "lost_by": "AFTM, STRD",
+    "won_by": "NF2C, SXCL, NFTD",
+    "loss_rs": -3939,
+    "profit_rs": 69480,
+    "day_net_rs": 65541
+   },
+   {
+    "date": "2024-05-23",
+    "losers": 1,
+    "winners": 5,
+    "lost_by": "STRD",
+    "won_by": "NF2C, SXCL, BNCPR, BN1M, NFTD",
+    "loss_rs": -4126,
+    "profit_rs": 68579,
+    "day_net_rs": 64453
+   },
+   {
+    "date": "2024-03-13",
+    "losers": 2,
+    "winners": 4,
+    "lost_by": "BN1M, STRD",
+    "won_by": "NF2C, SXCL, NFTD, AFTM",
+    "loss_rs": -10799,
+    "profit_rs": 73952,
+    "day_net_rs": 63153
+   },
+   {
+    "date": "2025-01-13",
+    "losers": 0,
+    "winners": 4,
+    "lost_by": "",
+    "won_by": "NF2C, SXCL, AFTM, STRD",
+    "loss_rs": 0,
+    "profit_rs": 61538,
+    "day_net_rs": 61538
+   }
+  ],
+  "win_by_count": [
+   {
+    "winners": 3,
+    "days": 181,
+    "net": 2302479,
+    "worst": -15807,
+    "best": 67916
+   },
+   {
+    "winners": 4,
+    "days": 57,
+    "net": 1351524,
+    "worst": -7134,
+    "best": 122668
+   },
+   {
+    "winners": 5,
+    "days": 13,
+    "net": 401208,
+    "worst": 11033,
+    "best": 64453
+   },
+   {
+    "winners": 6,
+    "days": 1,
+    "net": 21559,
+    "worst": 21559,
+    "best": 21559
+   }
+  ],
+  "total_days": 1612,
+  "active_days": 1493,
+  "all_days_net": 3891892,
+  "by_year_loss": [
+   {
+    "y": "2020",
+    "days": 5,
+    "net": -40696
+   },
+   {
+    "y": "2021",
+    "days": 34,
+    "net": -206191
+   },
+   {
+    "y": "2022",
+    "days": 48,
+    "net": -304155
+   },
+   {
+    "y": "2023",
+    "days": 21,
+    "net": -147038
+   },
+   {
+    "y": "2024",
+    "days": 41,
+    "net": -448155
+   },
+   {
+    "y": "2025",
+    "days": 15,
+    "net": -177225
+   },
+   {
+    "y": "2026",
+    "days": 16,
+    "net": -202900
+   }
+  ]
+ },
+ "together_full": {
+  "loss_days": 258,
+  "loss_days_net": -1952957,
+  "win_days": 343,
+  "win_days_net": 4829113
+ }
+}
