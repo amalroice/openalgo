@@ -9,7 +9,9 @@ Rule (user, 2026-12-06):
          b. the combined LTP of the two legs at a 5m candle close is >= (1 + PREMIUM_STOP) x the
             combined LTP at entry,
          c. 15:15.
-    Every day, no VIX filter.
+    No VIX filter. Day filter (added 2026-12-06 after the October 2026 losses), skip the day when
+         - yesterday's NIFTY high-low range > SKIP_PREV_RANGE_E x today's E (volatility clusters), or
+         - today's 09:15-09:20 candle high-low > SKIP_FIRST_BAR_E x E (an active day from the open).
 
 PAPER: nothing is sent. Fills are the real book: sell at the BID on entry, buy back at the ASK on exit,
 so the logged P&L carries the real spread. Each 5 minutes while open the real CE / PE bid, ask and LTP
@@ -22,6 +24,11 @@ depends on that model:
     calendar clock        same rule:                 PF 0.15, Rs -5.5L
     IV x 0.9 / x 1.1      flips the sign
 Most of the modelled profit came from expiry days. Only real fills can settle it.
+Day filter, same model (trading clock), found on 2024-12..2026-12, checked on 2016-10..2024-11:
+                              2016-10..2024-11           2024-12..2026-12           2026
+    no filter                 PF 1.07  Rs +0.90L  DD -141k   PF 1.35  Rs +1.35L  DD -38k   PF 1.13  Rs +27k
+    with the day filter       PF 1.30  Rs +2.61L  DD  -37k   PF 1.79  Rs +1.66L  DD -17k   PF 1.78  Rs +66k
+    better in every year 2016-2026 (about 1 day in 3 skipped); October 2026 still loses (-10.6k vs -26.9k).
 
 Note on logging: the strategy host captures stdout to log/strategies/, so print() is the logging
 channel here (host contract).
@@ -56,6 +63,8 @@ LOTS = 1
 
 RANGE_E = 1.0                       # range stop: NIFTY outside open +/- RANGE_E x E
 PREMIUM_STOP = 0.25                 # premium stop: combined LTP >= (1 + this) x entry combined LTP
+SKIP_PREV_RANGE_E = 1.6             # skip the day if yesterday's high-low > this x today's E
+SKIP_FIRST_BAR_E = 0.4              # skip the day if the 09:15 candle's high-low > this x E
 ENTRY_AT = dtime(9, 20)             # entry right after the 09:15 candle closes
 LATEST_ENTRY = dtime(9, 25)         # started later than this: no trade today (the backtest enters at 09:20)
 SQUARE_OFF = dtime(15, 15)
@@ -141,6 +150,15 @@ def expected_move(day_open: float, vix: float) -> float:
     return day_open * vix / 100 / 252 ** 0.5
 
 
+def skip_reason(prev_range: float, first_bar: float, e: float) -> str | None:
+    """Why the day filter skips today, or None to trade."""
+    if prev_range > SKIP_PREV_RANGE_E * e:
+        return f"yesterday's range {prev_range:.0f} pts > {SKIP_PREV_RANGE_E:g} x E ({SKIP_PREV_RANGE_E * e:.0f})"
+    if first_bar > SKIP_FIRST_BAR_E * e:
+        return f"09:15 candle {first_bar:.0f} pts > {SKIP_FIRST_BAR_E:g} x E ({SKIP_FIRST_BAR_E * e:.0f})"
+    return None
+
+
 def range_broken(spot: float, lo: float, hi: float) -> bool:
     return spot <= lo or spot >= hi
 
@@ -162,19 +180,31 @@ def quote(client, symbol: str, exchange: str) -> dict:
     return (q.get("data") or {}) if ok(q) else {}
 
 
-def today_open(client, today: date) -> float | None:
-    """The 09:15 candle's open from 5m history, falling back to the quote's open."""
+def day_context(client, today: date) -> dict | None:
+    """Today's 09:15 open and 09:15 candle range, and the previous session's high-low, from 5m history."""
     try:
         res = client.history(symbol=UNDERLYING, exchange=INDEX_EXCHANGE, interval="5m",
-                             start_date=str(today), end_date=str(today))
+                             start_date=str(today - timedelta(days=10)), end_date=str(today))
     except Exception as exc:  # noqa: BLE001
         log(f"history raised {exc!r}")
-        res = None
-    if isinstance(res, pd.DataFrame) and not res.empty:
-        res = res.sort_index()
-        return float(res["open"].iloc[0])
-    o = quote(client, UNDERLYING, INDEX_EXCHANGE).get("open")
-    return float(o) if o else None
+        return None
+    if not isinstance(res, pd.DataFrame) or res.empty:
+        log("history: no bars")
+        return None
+    res = res[~res.index.duplicated(keep="last")].sort_index()
+    res.index = pd.to_datetime(res.index)
+    res.index = res.index.tz_localize(IST) if res.index.tz is None else res.index.tz_convert(IST)
+    mins = res.index.hour * 60 + res.index.minute
+    res = res[(mins >= 555) & (mins <= 925)]                       # 09:15..15:25 candles
+    now_bars = res[res.index.date == today]
+    prev = res[res.index.date < today]
+    if now_bars.empty or now_bars.index[0].strftime("%H:%M") != "09:15" or prev.empty:
+        log(f"history: missing today's 09:15 candle or the previous session ({len(now_bars)} / {len(prev)} bars)")
+        return None
+    last = prev[prev.index.date == prev.index[-1].date()]
+    first = now_bars.iloc[0]
+    return {"open": float(first["open"]), "first_bar": float(first["high"] - first["low"]),
+            "prev_range": float(last["high"].max() - last["low"].min()), "prev_day": str(last.index[-1].date())}
 
 
 def book(client, symbol: str) -> dict:
@@ -277,14 +307,23 @@ def enter(client, state, today: date) -> None:
     state["done"] = True
     save_state(state)
     vix = quote(client, "INDIAVIX", INDEX_EXCHANGE).get("ltp")
-    day_open = today_open(client, today)
+    ctx = day_context(client, today)
     spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
-    if not vix or not day_open or not spot:
-        log(f"no trade today: VIX {vix}, open {day_open}, spot {spot}")
+    if not vix or not ctx or not spot:
+        log(f"no trade today: VIX {vix}, day context {ctx}, spot {spot}")
         return
-    vix, day_open, spot = float(vix), float(day_open), float(spot)
+    vix, day_open, spot = float(vix), ctx["open"], float(spot)
     e = expected_move(day_open, vix)
     lo, hi = day_open - RANGE_E * e, day_open + RANGE_E * e
+    why = skip_reason(ctx["prev_range"], ctx["first_bar"], e)
+    log(f"EXPECTED RANGE: VIX {vix:.2f}, open {day_open:.2f}, E {e:.0f} pts, range {lo:.0f} - {hi:.0f} "
+        f"({RANGE_E:g} E); yesterday ({ctx['prev_day']}) range {ctx['prev_range']:.0f} pts = "
+        f"{ctx['prev_range'] / e:.2f} E, 09:15 candle {ctx['first_bar']:.0f} pts = {ctx['first_bar'] / e:.2f} E")
+    if why:
+        log(f"DAY FILTER: no straddle today, {why}")
+        state["skipped"] = state.get("skipped", []) + [{"day": str(today), "vix": vix, "E": e, "why": why}]
+        save_state(state)
+        return
     expiry = nearest_expiry(client, today)
     legs = atm_legs(client, expiry) if expiry else None
     if not legs:
@@ -298,7 +337,7 @@ def enter(client, state, today: date) -> None:
     expiry_day = datetime.strptime(expiry, "%d%b%y").date() == today
     state["position"] = {
         "opened": datetime.now(IST).isoformat(timespec="seconds"), "vix": vix, "open": day_open, "E": e,
-        "lo": lo, "hi": hi, "spot_in": spot, "expiry": expiry, "expiry_day": expiry_day, "qty": qty,
+        "lo": lo, "hi": hi, "spot_in": spot, "prev_range": ctx["prev_range"], "first_bar": ctx["first_bar"], "expiry": expiry, "expiry_day": expiry_day, "qty": qty,
         "ce": legs["CE"]["symbol"], "pe": legs["PE"]["symbol"],
         "ce_in": ce["bid"], "pe_in": pe["bid"], "ltp_in": ce["ltp"] + pe["ltp"],
         "spread_in": (ce["ask"] or ce["bid"]) - ce["bid"] + (pe["ask"] or pe["bid"]) - pe["bid"],
@@ -306,8 +345,6 @@ def enter(client, state, today: date) -> None:
     save_state(state)
     p = state["position"]
     log_quotes(datetime.now(IST), spot, ce, pe, "entry")
-    log(f"EXPECTED RANGE: VIX {vix:.2f}, open {day_open:.2f}, E {e:.0f} pts, range {lo:.0f} - {hi:.0f} "
-        f"({RANGE_E:g} E)")
     log(f"PAPER SELL straddle {expiry}{' (expiry day)' if expiry_day else ''}: {p['ce']} at the bid "
         f"{ce['bid']:.2f} (ask {ce.get('ask')}, ltp {ce['ltp']:.2f}) + {p['pe']} at the bid {pe['bid']:.2f} "
         f"(ask {pe.get('ask')}, ltp {pe['ltp']:.2f}) x{qty}; NIFTY {spot:.2f}; combined ltp "
@@ -391,7 +428,8 @@ def main() -> int:
     today = now.date()
     log(f"{STRATEGY_TAG} starting, PAPER - no order is sent: sell ATM CE + PE (nearest weekly) at "
         f"{ENTRY_AT:%H:%M}; exit on NIFTY outside 09:15 open +/- {RANGE_E:g} x E (E = open x VIX / 100 / "
-        f"sqrt(252)), combined premium +{PREMIUM_STOP:.0%}, or {SQUARE_OFF:%H:%M}; {LOTS} lot")
+        f"sqrt(252)), combined premium +{PREMIUM_STOP:.0%}, or {SQUARE_OFF:%H:%M}; {LOTS} lot; skip the day if "
+        f"yesterday's range > {SKIP_PREV_RANGE_E:g} E or the 09:15 candle > {SKIP_FIRST_BAR_E:g} E")
     if now.weekday() >= 5:
         log("weekend; nothing to do")
         return 0
