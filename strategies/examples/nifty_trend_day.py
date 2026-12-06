@@ -33,6 +33,20 @@ Backtest, NIFTY 50 spot 5m, cost 3 index points a trade, per lot in index points
     correlation 0.26. Both together 2.5 trades/week, PF 1.55, +16,397 pts.
     Not modelled: option time decay and spreads (index points only).
 
+Second paper book, QUALITY (added 2026-12-06): the same signal, entry and exit, but the
+trade only counts in this book when India VIX >= QUALITY_VIX_MIN (12) at the signal AND
+atr_rel >= QUALITY_ATR_REL_MIN (0.9), where atr_rel = 14-day ATR / 60-day ATR (is the
+market moving at least as much as usual). Both books are logged side by side; the plain
+book still takes every signal. Source: backtesting/index_intraday/trend_day_filters.py.
+
+                     plain book                      quality book
+    2025         88 tr  win 53  PF 1.34  +864 pts   39 tr  win 49  PF 1.45  +633 pts
+    2026 (-12-03) 87 tr  win 52  PF 1.52 +1468 pts   43 tr  win 61  PF 2.53 +1875 pts, DD 227 vs 722
+    2016-2023   614 tr        PF 1.42 +5651 pts   339 tr        PF 1.49 +3994 pts
+    The trades it removes made money in 8 of 11 years (about +2,085 pts since 2016), and
+    the 0.9 cutoff is a narrow peak, so this is a paper test of a recent effect: compare
+    the two books after 30-40 trades before switching.
+
 Note on logging: the strategy host captures stdout to log/strategies/, so print() is the
 logging channel here (host contract).
 """
@@ -69,6 +83,12 @@ MOVE_ATR = 0.7                      # move from the 09:15 open that triggers, in
 STOP_ATR = 0.4                      # stop distance from the index entry, in ATRs
 ATR_DAYS = 14
 COST_PTS = 3.0                      # backtest cost a trade, index points (for the summary)
+
+# QUALITY paper book (see the module docstring): counts a trade only when both hold.
+QUALITY_VIX_MIN = 12.0              # India VIX at the signal
+QUALITY_ATR_REL_MIN = 0.9           # ATR_DAYS ATR / ATR_LONG_DAYS ATR
+ATR_LONG_DAYS = 60
+LONG_HISTORY_DAYS = 110             # calendar days of 5m history for the 60-session ATR (read once a day)
 
 SESSION_OPEN = dtime(9, 15)
 WINDOW_START = dtime(10, 45)        # first signal-candle CLOSE time
@@ -157,6 +177,23 @@ def atr_before(frame: pd.DataFrame, today: date) -> float | None:
     return float((rng["h"] - rng["l"]).iloc[-ATR_DAYS:].mean())
 
 
+def atr_ratio(frame: pd.DataFrame, today: date) -> float | None:
+    """ATR_DAYS ATR / ATR_LONG_DAYS ATR (daily high-low means) before today, or None."""
+    prev = session_bars(frame)
+    prev = prev[prev.index.date < today]
+    rng = prev.groupby(prev.index.date).agg(h=("high", "max"), l=("low", "min"))
+    if len(rng) < ATR_LONG_DAYS:
+        return None
+    r = rng["h"] - rng["l"]
+    return float(r.iloc[-ATR_DAYS:].mean() / r.iloc[-ATR_LONG_DAYS:].mean())
+
+
+def quality_pass(vix: float | None, atr_rel: float | None) -> bool:
+    """True when the trade belongs in the QUALITY book (unknown inputs fail)."""
+    return (vix is not None and atr_rel is not None
+            and vix >= QUALITY_VIX_MIN and atr_rel >= QUALITY_ATR_REL_MIN)
+
+
 def first_signal(today_bars: pd.DataFrame, atr: float) -> tuple[pd.Timestamp, int, float] | None:
     """First candle closing in the window with |close - 09:15 open| >= MOVE_ATR x ATR.
 
@@ -186,12 +223,12 @@ def stop_price(entry: float, side: int, atr: float) -> float:
 # MARKET DATA AND OPTIONS
 # =============================================================================
 
-def fetch_5m(client) -> pd.DataFrame:
+def fetch_5m(client, days: int = HISTORY_DAYS) -> pd.DataFrame:
     today = datetime.now(IST).date()
     for attempt in range(1, 4):
         try:
             res = client.history(symbol=UNDERLYING, exchange=INDEX_EXCHANGE, interval="5m",
-                                 start_date=str(today - timedelta(days=HISTORY_DAYS)), end_date=str(today))
+                                 start_date=str(today - timedelta(days=days)), end_date=str(today))
         except Exception as exc:  # noqa: BLE001 - a blip must not stop the strategy
             log(f"history raised {exc!r}")
             res = None
@@ -214,6 +251,20 @@ def quote_ltp(client, symbol: str, exchange: str) -> float | None:
     if ok(q) and q.get("data", {}).get("ltp"):
         return float(q["data"]["ltp"])
     return None
+
+
+def read_vix(client) -> float | None:
+    """India VIX right now (same read as the live NIFTY 2-candle gate), or None."""
+    try:
+        q = client.quotes(symbol="INDIAVIX", exchange=INDEX_EXCHANGE)
+    except Exception as exc:  # noqa: BLE001
+        log(f"VIX quote raised {exc!r}")
+        return None
+    if not ok(q):
+        log(f"VIX quote failed: {q}")
+        return None
+    d = q.get("data") or {}
+    return float(d.get("ltp") or d.get("prev_close") or 0) or None
 
 
 def nearest_weekly(client) -> str | None:
@@ -324,7 +375,7 @@ def save_state(state: dict) -> None:
 # TRADE
 # =============================================================================
 
-def enter(client, state, side: int, atr: float, why: str) -> None:
+def enter(client, state, side: int, atr: float, atr_rel: float | None, why: str) -> None:
     spot = quote_ltp(client, UNDERLYING, INDEX_EXCHANGE)
     if spot is None:
         log("entry skipped: no NIFTY price")
@@ -344,13 +395,19 @@ def enter(client, state, side: int, atr: float, why: str) -> None:
     elif TRADE_LIVE:
         log("live entry skipped: option could not be resolved")
         return
+    vix = read_vix(client)
+    quality = quality_pass(vix, atr_rel)
     state["position"] = {"side": side, "entry": spot, "stop": stop_price(spot, side, atr), "atr": atr,
+                         "vix": vix, "atr_rel": atr_rel, "quality": quality,
                          "opened": datetime.now(IST).isoformat(timespec="seconds"),
                          "option": opt["symbol"] if opt else None, "qty": qty, "opt_entry": opt_px}
     save_state(state)
     p = state["position"]
     log(f"{'LIVE' if TRADE_LIVE else 'PAPER'} OPEN {'LONG' if side > 0 else 'SHORT'} NIFTY @ {spot:.2f} ({why}); "
         f"stop {p['stop']:.2f} ({STOP_ATR * atr:.1f} pts); option {p['option']} x{qty} @ {opt_px}; exit 15:15")
+    log(f"QUALITY book: {'TAKES' if quality else 'SKIPS'} this trade (VIX {vix if vix is None else round(vix, 2)} "
+        f"vs >= {QUALITY_VIX_MIN:g}, atr_rel {atr_rel if atr_rel is None else round(atr_rel, 3)} "
+        f"vs >= {QUALITY_ATR_REL_MIN:g})")
 
 
 def leave(client, state, why: str) -> bool:
@@ -373,24 +430,33 @@ def leave(client, state, why: str) -> bool:
     state["closed"].append({"day": state["day"], "side": p["side"], "entry": p["entry"], "exit": spot,
                             "pts": pts, "net_pts": pts - COST_PTS, "option": p["option"],
                             "opt_entry": p["opt_entry"], "opt_exit": opt_px, "premium_rs": prem, "why": why,
+                            "vix": p.get("vix"), "atr_rel": p.get("atr_rel"), "quality": p.get("quality", False),
                             "opened": p["opened"], "closed": datetime.now(IST).isoformat(timespec="seconds")})
     state["position"] = None
     save_state(state)
     log(f"{'LIVE' if TRADE_LIVE else 'PAPER'} CLOSE {'LONG' if p['side'] > 0 else 'SHORT'} NIFTY @ {spot:.2f} ({why}): "
         f"{pts:+.1f} index pts ({pts - COST_PTS:+.1f} after {COST_PTS:g}); option {p['option']} "
-        f"{p['opt_entry']} -> {opt_px}" + (f" = Rs {prem:+,.0f} before charges" if prem is not None else ""))
+        f"{p['opt_entry']} -> {opt_px}" + (f" = Rs {prem:+,.0f} before charges" if prem is not None else "")
+        + f"; QUALITY book {'counts it' if p.get('quality') else 'skipped it'}")
     return True
 
 
 def summary(state) -> None:
-    tot = state["closed"]
-    if not tot:
+    if not state["closed"]:
         log("no trades yet")
+        return
+    book_summary("PLAIN", state["closed"])
+    book_summary("QUALITY", [t for t in state["closed"] if t.get("quality")])
+
+
+def book_summary(name: str, tot: list) -> None:
+    if not tot:
+        log(f"{name} book: no trades yet")
         return
     net = [t["net_pts"] for t in tot]
     w, lo = sum(x for x in net if x > 0), -sum(x for x in net if x < 0)
     prem = [t["premium_rs"] for t in tot if t.get("premium_rs") is not None]
-    log(f"all trades so far {len(tot)}: win {sum(x > 0 for x in net) / len(tot) * 100:.0f}%, "
+    log(f"{name} book, trades so far {len(tot)}: win {sum(x > 0 for x in net) / len(tot) * 100:.0f}%, "
         f"PF {w / lo if lo else float('inf'):.2f}, {sum(net):+.0f} net index pts; "
         f"option P&L Rs {sum(prem):+,.0f} over {len(prem)} trades (before charges)")
 
@@ -451,6 +517,10 @@ def main() -> int:
         if not sleep_until(at(today, WINDOW_START) + timedelta(seconds=BAR_DELAY)):
             return 0
         atr = None
+        long_frame = fetch_5m(client, LONG_HISTORY_DAYS)
+        atr_rel = atr_ratio(long_frame, today) if not long_frame.empty else None
+        log(f"atr_rel (ATR{ATR_DAYS} / ATR{ATR_LONG_DAYS}) {atr_rel if atr_rel is None else round(atr_rel, 3)}; "
+            f"QUALITY book needs >= {QUALITY_ATR_REL_MIN:g} and VIX >= {QUALITY_VIX_MIN:g}")
         last_end = at(today, WINDOW_END) + timedelta(seconds=BAR_DELAY)
         while not _shutdown and datetime.now(IST) <= last_end + timedelta(minutes=BAR_MINUTES):
             frame = fetch_5m(client)
@@ -479,7 +549,7 @@ def main() -> int:
                         log(f"signal candle {sig_end:%H:%M} was missed (started late or a data gap); "
                             f"no trade today ({why})")
                     else:
-                        enter(client, state, side, atr, why)
+                        enter(client, state, side, atr, atr_rel, why)
                         manage(client, state, today)
                     break
                 if bars.index.size and (bars.index[-1] + timedelta(minutes=BAR_MINUTES)).time() >= WINDOW_END:
