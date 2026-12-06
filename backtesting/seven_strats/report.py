@@ -20,8 +20,16 @@ from reportlab.lib.enums import TA_JUSTIFY  # noqa: E402
 from reportlab.lib.pagesizes import A4  # noqa: E402
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet  # noqa: E402
 from reportlab.lib.units import cm  # noqa: E402
-from reportlab.platypus import (Image, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate,  # noqa: E402
-                                Spacer, Table, TableStyle)
+from reportlab.platypus import (  # noqa: E402
+    Image,
+    KeepTogether,
+    PageBreak,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "out"
@@ -270,7 +278,7 @@ def main() -> int:
         f"{am['split']['PF']} on {am['split']['trades']} trades in index points, but that window was used to "
         "pick NIFTY NEXT 50 and MIDCAP NIFTY from six indices, so it is not fully clean. NIFTY NEXT 50 has no "
         "data before 2016. The bigger problem is tradability (Section 9)."))
-    nf, sx, bc = S["NIFTY 2-candle"], S["SENSEX cluster"], S["BANKNIFTY CPR"]
+    nf, bc = S["NIFTY 2-candle"], S["BANKNIFTY CPR"]
     story.append(P(
         "<b>NIFTY 2-candle, SENSEX cluster, BANKNIFTY CPR - not testable.</b> Their filters were chosen on the "
         "whole 2016-2026 history, and the inputs they need (India VIX, NIFTY 50 / bank stock VWAP and breadth, "
