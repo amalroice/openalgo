@@ -267,6 +267,40 @@ def read_vix(client) -> float | None:
     return float(d.get("ltp") or d.get("prev_close") or 0) or None
 
 
+EXPECTED_RANGE_AT = dtime(9, 20)     # log the VIX-implied day range once (info only)
+_RANGE_LOGGED_DAY = None
+
+
+def log_expected_range(client, day) -> None:
+    """Log today's VIX-implied index range once. Information only: no rule reads it.
+
+    1-sd day move = price x India VIX / 100 / sqrt(252). 2016-26 NIFTY: the high-low range is
+    about 1x on a typical day and stays within 2x on ~95% of days. A "skip if the target is
+    outside this range" filter was backtested on 2026-12-06 and did not help, so it is not used.
+    """
+    global _RANGE_LOGGED_DAY
+    _RANGE_LOGGED_DAY = day
+    vix = read_vix(client)
+    try:
+        q = client.quotes(symbol=UNDERLYING, exchange=INDEX_EXCHANGE)
+    except Exception as exc:  # noqa: BLE001 - information only, never stops the strategy
+        log(f"expected range: index quote raised {exc!r}")
+        return
+    if not vix or not ok(q):
+        log(f"expected range: not available (VIX {vix}, index quote {q})")
+        return
+    d = q.get("data") or {}
+    base = float(d.get("open") or 0) or float(d.get("ltp") or 0)
+    if not base:
+        log("expected range: no index open price")
+        return
+    e = base * vix / 100 / 252 ** 0.5
+    log(f"EXPECTED RANGE (info only): VIX {vix:.2f}, {UNDERLYING} open {base:.2f}, "
+        f"1-sd day move {e:.0f} pts; open +/- 1x {base - e:.0f} - {base + e:.0f}, "
+        f"+/- 2x {base - 2 * e:.0f} - {base + 2 * e:.0f} "
+        f"(day range ~1x typical, within 2x on ~95% of days)")
+
+
 def nearest_weekly(client) -> str | None:
     """Nearest NIFTY option expiry AFTER today, as 'DDMMMYY' (today's expiry is skipped)."""
     try:
@@ -513,6 +547,8 @@ def main() -> int:
             log("today's trade is already done")
             summary(state)
             return 0
+        if sleep_until(at(today, EXPECTED_RANGE_AT) + timedelta(seconds=BAR_DELAY)):
+            log_expected_range(client, today)
         # wait for the first candle that can close inside the window
         if not sleep_until(at(today, WINDOW_START) + timedelta(seconds=BAR_DELAY)):
             return 0
