@@ -173,7 +173,7 @@ INDEX_EXCHANGE = "NSE_INDEX"
 FO_EXCHANGE = "NFO"
 
 I_UNDERSTAND_THIS_IS_LIVE = True    # False refuses real orders outside analyzer mode
-DRY_RUN = False                     # live from 2026-11-11 (user, 2026-11-09); True logs orders and places nothing
+DRY_RUN = True                      # PAPER from 2026-12-07 12:45 (user); live 2026-11-11..12-07; True logs orders and places nothing
 PRODUCT = "MIS"
 LOTS = 1
 ITM_POINTS = 200                    # strike this far in the money

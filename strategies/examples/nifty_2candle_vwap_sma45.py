@@ -146,7 +146,7 @@ from live_guard import live_blocked
 # =============================================================================
 
 I_UNDERSTAND_THIS_IS_LIVE = True    # must be True to run outside analyzer mode
-DRY_RUN = False                     # resolve and log, place nothing
+DRY_RUN = True                      # PAPER from 2026-12-08 to end of Dec 2026 (user: monthly loss limit hit); False = live; True = resolve and log, place nothing
 
 STRATEGY_TAG = "NIFTY_2CANDLE_VWAP_SMA45"
 UNDERLYING = "NIFTY"

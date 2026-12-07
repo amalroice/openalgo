@@ -218,7 +218,7 @@ COST_PTS = 10.0                     # assumed round-trip cost in the backtest
 # Live orders. TRADE_LIVE False makes every path paper-only again. Orders
 # follow the platform's Analyze (sandbox) versus Live mode, so this same code
 # can be dry run on the sandbox before real money is at risk.
-TRADE_LIVE = True                   # live from 2026-11-16 (user, 2026-11-15); False = paper, no order is sent
+TRADE_LIVE = False                  # PAPER from 2026-12-07 12:45 (user); live 2026-11-16..12-07; False = paper, no order is sent
 LIVE_LOTS = 1                       # 1 plain-trail runner lot from 2026-12-02 (user: losses too big); 2 (lock + runner) 11-16..12-01
 LIVE_PRODUCT = "MIS"                # intraday; broker end-of-day square-off is the backstop
 ORDER_POLL_TRIES = 10               # 1s reads a market order is given to fill
