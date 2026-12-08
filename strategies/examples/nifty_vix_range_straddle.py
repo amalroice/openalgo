@@ -1,4 +1,8 @@
-"""NIFTY intraday short ATM straddle on the 09:20 VIX expected range. PAPER only.
+"""NIFTY intraday short ATM straddle on the 09:20 VIX expected range.
+
+PAPER until January 2027 (user, 2026-12-08): DRY_RUN = True. The live order path below is built and
+wired in, but with DRY_RUN on nothing is sent - every order is resolved and logged as "DRY_RUN ...".
+Set DRY_RUN = False (host copy and strategies/examples copy) to trade it live.
 
 Rule (user, 2026-12-06):
     1. At 09:20 (the 09:15 candle has closed): E = today's 09:15 NIFTY open x India VIX / 100 / sqrt(252),
@@ -13,11 +17,26 @@ Rule (user, 2026-12-06):
          - yesterday's NIFTY high-low range > SKIP_PREV_RANGE_E x today's E (volatility clusters), or
          - today's 09:15-09:20 candle high-low > SKIP_FIRST_BAR_E x E (an active day from the open).
 
-PAPER: nothing is sent. Fills are the real book: sell at the BID on entry, buy back at the ASK on exit,
-so the logged P&L carries the real spread. Each 5 minutes while open the real CE / PE bid, ask and LTP
-go to strategies/state/vix_straddle_quotes.csv, so the backtest's modelled premiums can be checked.
+Live order path (built 2026-12-08, used only when DRY_RUN = False):
+    - Before the entry: live guard (strategies/scripts/live_guard.py, tracker name LIVE_GUARD_NAME),
+      analyzer-mode check, and a margin check. The broker's margin for the two short legs
+      (/api/v1/margin) must be covered by cash + collateral x MARGIN_BUFFER, or no trade today.
+    - Entry: SELL CE at market, then SELL PE at market (MIS). If the second leg does not fill, the
+      first is bought straight back: the script never keeps a one-legged short.
+    - Backstop: a resting SL BUY on each leg at BACKSTOP_MULT x its fill. It only matters if this
+      script dies with the position open; the strategy's own stops normally act first. If a backstop
+      fills while the script runs, the other leg is bought back at once.
+    - Exit: cancel the leg's backstop and confirm it is gone (no double buy), then BUY at market.
+      A failed buy is retried every EXIT_RETRY_SECONDS until it fills or the broker shows the leg flat.
+    - Legs closed by hand at the broker are noticed (position book every OUTSIDE_CHECK_SECONDS) and
+      the remaining leg is bought back.
+    - P&L uses the broker's average fill prices; a missing fill falls back to the bid / ask.
 
-Why paper: there is no option history, so the backtest (backtesting/vix_straddle/straddle_bt.py,
+PAPER fills are the real book: sell at the BID on entry, buy back at the ASK on exit, so the logged P&L
+carries the real spread. Each 5 minutes while open the real CE / PE bid, ask and LTP go to
+strategies/state/vix_straddle_quotes.csv, so the backtest's modelled premiums can be checked.
+
+Why paper first: there is no option history, so the backtest (backtesting/vix_straddle/straddle_bt.py,
 2024-12..2026-12, 1 lot) priced the options with Black-Scholes at IV = India VIX, and the result
 depends on that model:
     trading-time clock    range 1.0 E + premium 25%: PF 1.35, Rs +1.35L, win 62%, maxDD about -38k
@@ -48,6 +67,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from live_guard import live_blocked
 from openalgo import api
 
 # =============================================================================
@@ -55,10 +75,14 @@ from openalgo import api
 # =============================================================================
 
 STRATEGY_TAG = "NIFTY_VIX_RANGE_STRADDLE"
+LIVE_GUARD_NAME = "VIX straddle"    # name in the live tracker / live_guard.json
 UNDERLYING = "NIFTY"
 INDEX_EXCHANGE = "NSE_INDEX"
 FO_EXCHANGE = "NFO"
-TRADE_LIVE = False                  # PAPER: this script never sends an order
+
+DRY_RUN = True                      # PAPER until Jan 2027 (user, 2026-12-08); True logs orders and sends nothing
+I_UNDERSTAND_THIS_IS_LIVE = True    # False refuses real orders outside analyzer mode
+PRODUCT = "MIS"
 LOTS = 1
 
 RANGE_E = 1.0                       # range stop: NIFTY outside open +/- RANGE_E x E
@@ -73,10 +97,25 @@ BAR_DELAY = 8                       # seconds after a candle closes before actin
 POLL_SECONDS = 2
 END_OF_DAY = dtime(15, 20)
 
+# live order handling
+MARGIN_BUFFER = 1.05                # cash + collateral must cover the broker margin x this
+CASH_SHARE_WARN = 0.5               # warn when cash is below this share of the margin (50% cash rule)
+BACKSTOP_MULT = 2.5                 # resting SL BUY per leg at this x its fill price
+BACKSTOP_LIMIT_SLIP = 0.05          # SL limit price this fraction above the trigger
+TICK = 0.05
+EXIT_RETRY_SECONDS = 20
+ORDER_POLL_TRIES = 10
+ORDER_POLL_SECONDS = 1.0
+CANCEL_CONFIRM_TRIES = 6
+CANCEL_CONFIRM_SECONDS = 0.5
+OUTSIDE_CHECK_SECONDS = 30          # position book check for legs closed by hand / by a backstop
+OUTSIDE_RECHECK_SECONDS = 2.0
+
 IST = ZoneInfo("Asia/Kolkata")
 STATE_DIR = Path(__file__).resolve().parents[1] / "state"   # strategies/state, from any working folder
 STATE_FILE = STATE_DIR / "vix_straddle.json"
 QUOTES_FILE = STATE_DIR / "vix_straddle_quotes.csv"
+LEGS = ("ce", "pe")
 
 _shutdown = False
 
@@ -141,6 +180,10 @@ def sleep_until(t: datetime) -> bool:
     return False
 
 
+def mode() -> str:
+    return "DRY" if DRY_RUN else "LIVE"
+
+
 # =============================================================================
 # PURE LOGIC
 # =============================================================================
@@ -165,6 +208,25 @@ def range_broken(spot: float, lo: float, hi: float) -> bool:
 
 def premium_stop_hit(combined_now: float, combined_entry: float) -> bool:
     return combined_now >= (1 + PREMIUM_STOP) * combined_entry
+
+
+def round_tick(value: float) -> float:
+    return round(max(TICK, int(round(value / TICK, 6)) * TICK), 2)
+
+
+def margin_verdict(required: float | None, cash: float | None, collateral: float | None) -> tuple[bool, str]:
+    """(enough margin, text). Cash + collateral must cover required x MARGIN_BUFFER."""
+    if required is None or cash is None:
+        return False, f"margin unknown (required {required}, cash {cash}, collateral {collateral})"
+    have = cash + (collateral or 0.0)
+    need = required * MARGIN_BUFFER
+    text = (f"margin needed Rs {required:,.0f} (x{MARGIN_BUFFER:g} = {need:,.0f}), "
+            f"have Rs {have:,.0f} (cash {cash:,.0f} + collateral {collateral or 0:,.0f})")
+    if have < need:
+        return False, text
+    if cash < CASH_SHARE_WARN * required:
+        text += f"; WARNING cash is below {CASH_SHARE_WARN:.0%} of the margin, the broker may reject"
+    return True, text
 
 
 # =============================================================================
@@ -277,6 +339,249 @@ def log_quotes(stamp: datetime, spot: float | None, ce: dict, pe: dict, why: str
 
 
 # =============================================================================
+# ACCOUNT CHECKS
+# =============================================================================
+
+def assert_live_allowed(client) -> bool:
+    st = None
+    for attempt in range(1, 4):
+        try:
+            st = client.analyzerstatus()
+        except Exception as exc:  # noqa: BLE001
+            log(f"analyzer status raised {exc!r} (attempt {attempt}/3)")
+            st = None
+        if ok(st):
+            break
+        if attempt < 3:
+            time.sleep(2)
+    if not ok(st):
+        log(f"cannot read analyzer status, refusing to trade: {st}")
+        return False
+    if bool((st.get("data") or {}).get("analyze_mode")):
+        return True
+    if I_UNDERSTAND_THIS_IS_LIVE:
+        log("WARNING: analyzer mode is OFF and live trading was acknowledged")
+        return True
+    log("analyzer mode is OFF and I_UNDERSTAND_THIS_IS_LIVE is False; not trading")
+    return False
+
+
+def margin_check(client, legs: dict, qty: int) -> tuple[bool, str]:
+    """Broker margin for selling both legs against cash + collateral."""
+    positions = [{"symbol": legs[o]["symbol"], "exchange": FO_EXCHANGE, "action": "SELL", "product": PRODUCT,
+                  "pricetype": "MARKET", "quantity": str(qty)} for o in ("CE", "PE")]
+    required = cash = collateral = None
+    try:
+        m = client.margin(positions=positions)
+        if ok(m):
+            required = float((m.get("data") or {}).get("total_margin_required") or 0) or None
+        else:
+            log(f"margin API failed: {m}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"margin API raised {exc!r}")
+    try:
+        f = client.funds()
+        if ok(f):
+            data = f.get("data") or {}
+            cash = float(data.get("availablecash") or 0)
+            collateral = float(data.get("collateral") or 0)
+        else:
+            log(f"funds API failed: {f}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"funds API raised {exc!r}")
+    return margin_verdict(required, cash, collateral)
+
+
+def apply_live_guard() -> None:
+    """The shared live-trading stop rule, checked only while flat, just before an entry."""
+    global DRY_RUN
+    if not DRY_RUN and live_blocked(LIVE_GUARD_NAME, log):
+        DRY_RUN = True
+        log("live guard: DRY_RUN is now on; no real orders from here")
+
+
+# =============================================================================
+# ORDERS
+# =============================================================================
+
+def order_status(client, order_id: str) -> tuple[str, float | None]:
+    try:
+        r = client.orderstatus(order_id=order_id, strategy=STRATEGY_TAG)
+    except Exception as exc:  # noqa: BLE001
+        log(f"orderstatus raised {exc!r} for {order_id}")
+        return "", None
+    if not ok(r):
+        return "", None
+    data = r.get("data") or {}
+    status = str(data.get("order_status") or data.get("status") or "").lower()
+    try:
+        price = float(data.get("average_price") or 0) or None
+    except (TypeError, ValueError):
+        price = None
+    return status, price
+
+
+def settle_order(client, order_id: str) -> tuple[str, float | None]:
+    """Read a market order to complete / rejected / cancelled / unknown."""
+    def terminal(status, price):
+        if "complete" in status:
+            return "complete", price
+        if "reject" in status:
+            return "rejected", None
+        if "cancel" in status:
+            return "cancelled", None
+        return None
+
+    for attempt in range(ORDER_POLL_TRIES):
+        if attempt:
+            time.sleep(ORDER_POLL_SECONDS)
+        done = terminal(*order_status(client, order_id))
+        if done:
+            return done
+    try:
+        client.cancelorder(order_id=order_id, strategy=STRATEGY_TAG)
+    except Exception as exc:  # noqa: BLE001
+        log(f"cancel of unsettled order {order_id} raised {exc!r}")
+    return terminal(*order_status(client, order_id)) or ("unknown", None)
+
+
+def market_order(client, symbol: str, action: str, quantity: int) -> tuple[str, float | None]:
+    """Send a market order and read it to a final state. DRY_RUN only logs it."""
+    if DRY_RUN:
+        log(f"DRY_RUN {action} {quantity} {symbol} MARKET {PRODUCT}")
+        return "complete", None
+    try:
+        r = client.placeorder(strategy=STRATEGY_TAG, symbol=symbol, action=action,
+                              exchange=FO_EXCHANGE, price_type="MARKET",
+                              product=PRODUCT, quantity=quantity)
+    except Exception as exc:  # noqa: BLE001
+        log(f"order RAISED {action} {quantity} {symbol}: {exc!r}")
+        return "unknown", None
+    if not ok(r):
+        log(f"order REJECTED {action} {quantity} {symbol}: {r}")
+        return "rejected", None
+    order_id = str(r.get("orderid") or "")
+    if not order_id:
+        log(f"order {action} {quantity} {symbol} returned no order id: {r}")
+        return "unknown", None
+    status, price = settle_order(client, order_id)
+    fill = f" at {price:.2f}" if price else ""
+    log(f"order {status.upper()} {action} {quantity} {symbol} -> {order_id}{fill}")
+    return status, price
+
+
+def net_quantity(client, symbol: str) -> int | None:
+    """Net position in an NFO symbol (negative = short), 0 when absent, None when unknown."""
+    try:
+        r = client.positionbook()
+    except Exception as exc:  # noqa: BLE001
+        log(f"positionbook raised {exc!r}")
+        return None
+    if not ok(r):
+        log(f"positionbook failed: {r}")
+        return None
+    for row in r.get("data") or []:
+        if row.get("symbol") == symbol and row.get("exchange") == FO_EXCHANGE:
+            try:
+                return int(float(row.get("quantity") or 0))
+            except (TypeError, ValueError):
+                return None
+    return 0
+
+
+def short_after(client, symbol: str, status: str, want: int) -> int | None:
+    """Short quantity actually held after a SELL: want if it completed, else the broker's word."""
+    if status == "complete":
+        return want
+    q = net_quantity(client, symbol)
+    if q is None:
+        return None
+    return max(0, -q)
+
+
+def place_backstop(client, symbol: str, quantity: int, trigger: float) -> str | None:
+    """Resting SL BUY that closes a short leg if the script is not there to do it."""
+    trigger = round_tick(trigger)
+    limit = round_tick(trigger * (1.0 + BACKSTOP_LIMIT_SLIP))
+    if DRY_RUN:
+        log(f"DRY_RUN backstop: BUY {quantity} {symbol} SL trigger {trigger:.2f} limit {limit:.2f}")
+        return "DRY"
+    try:
+        r = client.placeorder(strategy=STRATEGY_TAG, symbol=symbol, action="BUY",
+                              exchange=FO_EXCHANGE, price_type="SL", product=PRODUCT,
+                              quantity=quantity, price=limit, trigger_price=trigger)
+    except Exception as exc:  # noqa: BLE001
+        log(f"backstop raised {exc!r} for {symbol}")
+        return None
+    if not ok(r):
+        log(f"backstop REJECTED for {symbol}: {r}")
+        return None
+    log(f"backstop resting: BUY {quantity} {symbol} trigger {trigger:.2f} limit {limit:.2f} -> {r.get('orderid')}")
+    return str(r.get("orderid") or "") or None
+
+
+def stop_order_state(client, order_id: str) -> tuple[str, float | None]:
+    """('open' | 'filled' | 'gone' | 'unknown', fill price)."""
+    if not order_id or order_id == "DRY":
+        return "gone", None
+    try:
+        r = client.orderstatus(order_id=order_id, strategy=STRATEGY_TAG)
+    except Exception as exc:  # noqa: BLE001
+        log(f"orderstatus raised {exc!r} for {order_id}")
+        return "unknown", None
+    if not ok(r):
+        return "unknown", None
+    data = r.get("data") or r
+    raw = str(data.get("order_status") or data.get("status") or "").lower()
+    try:
+        price = float(data.get("average_price") or 0) or None
+    except (TypeError, ValueError):
+        price = None
+    if "complete" in raw or "filled" in raw or "executed" in raw:
+        return "filled", price
+    if "cancel" in raw or "reject" in raw:
+        return "gone", None
+    return ("open" if raw else "unknown"), None
+
+
+def _cancel(client, order_id: str) -> bool:
+    if not order_id or order_id == "DRY":
+        return True
+    try:
+        return ok(client.cancelorder(order_id=order_id, strategy=STRATEGY_TAG))
+    except Exception as exc:  # noqa: BLE001
+        log(f"cancelorder raised {exc!r} for {order_id}")
+        return False
+
+
+def release_backstop(client, p: dict, leg: str) -> tuple[str, float | None]:
+    """Cancel a leg's backstop before buying the leg back: ('clear' | 'filled' | 'blocked', fill)."""
+    order_id = p.get(f"{leg}_stop_id")
+    if not order_id:
+        return "clear", None
+    status, price = stop_order_state(client, order_id)
+    if status in ("filled", "gone"):
+        p[f"{leg}_stop_id"] = None
+        return ("filled", price) if status == "filled" else ("clear", None)
+    if status == "open" and _cancel(client, order_id):
+        seen = "unknown"
+        for attempt in range(CANCEL_CONFIRM_TRIES):
+            if attempt:
+                time.sleep(CANCEL_CONFIRM_SECONDS)
+            s, price = stop_order_state(client, order_id)
+            if s in ("gone", "filled"):
+                p[f"{leg}_stop_id"] = None
+                return ("filled", price) if s == "filled" else ("clear", None)
+            if s == "open":
+                seen = "open"
+        if seen == "unknown":
+            p[f"{leg}_stop_id"] = None
+            return "clear", None
+    log(f"cannot confirm backstop {order_id} on {p[leg]} is gone; holding off the buy to avoid a double buy")
+    return "blocked", None
+
+
+# =============================================================================
 # STATE
 # =============================================================================
 
@@ -300,8 +605,49 @@ def save_state(state: dict) -> None:
 
 
 # =============================================================================
-# TRADE (paper)
+# TRADE
 # =============================================================================
+
+def buy_back_leg(client, p: dict, leg: str, quote_now: dict) -> bool:
+    """Close one short leg. True once it is flat (out price recorded), False to retry later."""
+    qty = p.get(f"{leg}_qty") or 0
+    if qty <= 0:
+        return True
+    fallback = quote_now.get("ask") or quote_now.get("ltp")
+    if p["live"]:
+        outcome, stop_fill = release_backstop(client, p, leg)
+        if outcome == "blocked":
+            return False
+        if outcome == "filled":
+            log(f"{p[leg]} was already bought back by its backstop at {stop_fill or '?'}")
+            p[f"{leg}_out"], p[f"{leg}_qty"], p[f"{leg}_how"] = stop_fill or fallback, 0, "backstop"
+            return True
+        held = net_quantity(client, p[leg])          # buy only what is really short: never open a long
+        if held is None:
+            log(f"cannot read the position in {p[leg]}; retrying the buy-back after {EXIT_RETRY_SECONDS}s")
+            return False
+        if held >= 0:
+            log(f"broker shows no short {p[leg]} (net {held}); nothing to buy back")
+            p[f"{leg}_out"], p[f"{leg}_qty"], p[f"{leg}_how"] = fallback, 0, "not short at the broker"
+            return True
+        qty = min(qty, -held)
+        status, fill = market_order(client, p[leg], "BUY", qty)
+        if status != "complete":
+            q = net_quantity(client, p[leg])
+            if q == 0:
+                log(f"broker shows no open {p[leg]}; it was closed elsewhere")
+                p[f"{leg}_out"], p[f"{leg}_qty"], p[f"{leg}_how"] = fallback, 0, "closed elsewhere"
+                return True
+            log(f"buy-back of {p[leg]} {status} (broker net {q}); retrying after {EXIT_RETRY_SECONDS}s")
+            return False
+        p[f"{leg}_out"], p[f"{leg}_qty"], p[f"{leg}_how"] = fill or fallback, 0, "market" if fill else "market, ask"
+        return True
+    market_order(client, p[leg], "BUY", qty)
+    if not fallback:
+        return False
+    p[f"{leg}_out"], p[f"{leg}_qty"], p[f"{leg}_how"] = fallback, 0, "paper ask"
+    return True
+
 
 def enter(client, state, today: date) -> None:
     state["done"] = True
@@ -334,41 +680,141 @@ def enter(client, state, today: date) -> None:
         log(f"no trade today: empty book (CE {ce}, PE {pe})")
         return
     qty = LOTS * legs["CE"]["lotsize"]
+    if qty <= 0:
+        log(f"no trade today: lot size unknown ({legs})")
+        return
+
+    apply_live_guard()
+    if not DRY_RUN and not assert_live_allowed(client):
+        log("no trade today: live trading not allowed")
+        return
+    enough, margin_text = margin_check(client, legs, qty)
+    if DRY_RUN:
+        log(f"DRY_RUN margin check: {margin_text} -> {'would trade' if enough else 'LIVE WOULD SKIP TODAY'}")
+    elif not enough:
+        log(f"no trade today: not enough margin, {margin_text}")
+        return
+    else:
+        log(f"margin check: {margin_text}")
+
     expiry_day = datetime.strptime(expiry, "%d%b%y").date() == today
-    state["position"] = {
+    p = {
+        "live": not DRY_RUN,
         "opened": datetime.now(IST).isoformat(timespec="seconds"), "vix": vix, "open": day_open, "E": e,
-        "lo": lo, "hi": hi, "spot_in": spot, "prev_range": ctx["prev_range"], "first_bar": ctx["first_bar"], "expiry": expiry, "expiry_day": expiry_day, "qty": qty,
+        "lo": lo, "hi": hi, "spot_in": spot, "prev_range": ctx["prev_range"], "first_bar": ctx["first_bar"],
+        "expiry": expiry, "expiry_day": expiry_day, "qty": qty,
         "ce": legs["CE"]["symbol"], "pe": legs["PE"]["symbol"],
         "ce_in": ce["bid"], "pe_in": pe["bid"], "ltp_in": ce["ltp"] + pe["ltp"],
         "spread_in": (ce["ask"] or ce["bid"]) - ce["bid"] + (pe["ask"] or pe["bid"]) - pe["bid"],
+        "ce_qty": 0, "pe_qty": 0, "ce_stop_id": None, "pe_stop_id": None,
     }
+    quotes_in = {"ce": ce, "pe": pe}
+
+    # sell the legs one by one; a leg that cannot be sold unwinds the one already sold
+    for leg in LEGS:
+        status, fill = market_order(client, p[leg], "SELL", qty)
+        held = qty if DRY_RUN else short_after(client, p[leg], status, qty)
+        if held is None:
+            log(f"CANNOT READ the position in {p[leg]} after the sell ({status}); CHECK THE BROKER BY HAND")
+            held = qty   # assume the worst: treat it as short so the exit path buys it back
+        if held:
+            p[f"{leg}_qty"] = held
+            if fill:
+                p[f"{leg}_in"] = fill
+            state["position"] = p
+            save_state(state)
+            continue
+        log(f"SELL {p[leg]} did not fill ({status}); no straddle today")
+        for other in LEGS:
+            if other != leg and p[f"{other}_qty"]:
+                log(f"buying back {p[other]} so no single short leg is left open")
+                while not buy_back_leg(client, p, other, book(client, p[other])) and not _shutdown:
+                    time.sleep(EXIT_RETRY_SECONDS)
+        state["position"] = None
+        save_state(state)
+        return
+
+    for leg in LEGS:
+        p[f"{leg}_stop_id"] = place_backstop(client, p[leg], p[f"{leg}_qty"], p[f"{leg}_in"] * BACKSTOP_MULT)
+        if p[f"{leg}_stop_id"] is None:
+            log(f"WARNING: no backstop on {p[leg]}; the position is protected only while this script runs")
+    state["position"] = p
     save_state(state)
-    p = state["position"]
-    log_quotes(datetime.now(IST), spot, ce, pe, "entry")
-    log(f"PAPER SELL straddle {expiry}{' (expiry day)' if expiry_day else ''}: {p['ce']} at the bid "
-        f"{ce['bid']:.2f} (ask {ce.get('ask')}, ltp {ce['ltp']:.2f}) + {p['pe']} at the bid {pe['bid']:.2f} "
-        f"(ask {pe.get('ask')}, ltp {pe['ltp']:.2f}) x{qty}; NIFTY {spot:.2f}; combined ltp "
-        f"{p['ltp_in']:.2f}, premium stop at {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}; exit {SQUARE_OFF:%H:%M}")
+    log_quotes(datetime.now(IST), spot, quotes_in["ce"], quotes_in["pe"], "entry")
+    how = "at the fill" if p["live"] else "at the bid"
+    log(f"{mode()} SELL straddle {expiry}{' (expiry day)' if expiry_day else ''}: {p['ce']} {how} "
+        f"{p['ce_in']:.2f} (bid {ce['bid']}, ask {ce.get('ask')}, ltp {ce['ltp']:.2f}) + {p['pe']} {how} "
+        f"{p['pe_in']:.2f} (bid {pe['bid']}, ask {pe.get('ask')}, ltp {pe['ltp']:.2f}) x{qty}; NIFTY {spot:.2f}; "
+        f"combined ltp {p['ltp_in']:.2f}, premium stop at {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}; "
+        f"exit {SQUARE_OFF:%H:%M}")
 
 
 def leave(client, state, why: str) -> bool:
+    """Buy back every open leg. True once the straddle is flat and booked, False to retry."""
     p = state["position"]
-    ce, pe = book(client, p["ce"]), book(client, p["pe"])
-    ce_out, pe_out = ce.get("ask") or ce.get("ltp"), pe.get("ask") or pe.get("ltp")
-    if not (ce_out and pe_out):
+    last = p.get("exit_try_at")
+    if last is not None and time.time() - last < EXIT_RETRY_SECONDS:
+        return False
+    p["exit_try_at"] = time.time()
+    quotes_out = {leg: book(client, p[leg]) for leg in LEGS}
+    if not p["live"] and not all((quotes_out[leg].get("ask") or quotes_out[leg].get("ltp")) for leg in LEGS):
         log(f"exit ({why}): no option price yet, retrying")
+        p["exit_try_at"] = None
+        return False
+    flat = True
+    for leg in LEGS:
+        if not buy_back_leg(client, p, leg, quotes_out[leg]):
+            flat = False
+        save_state(state)
+    if not flat:
+        log(f"exit ({why}): a leg is still open; retrying")
         return False
     spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
-    rs = ((p["ce_in"] - ce_out) + (p["pe_in"] - pe_out)) * p["qty"]
-    rs_ltp = (p["ltp_in"] - (ce.get("ltp") or ce_out) - (pe.get("ltp") or pe_out)) * p["qty"]
-    log_quotes(datetime.now(IST), spot, ce, pe, f"exit: {why}")
+    rs = sum((p[f"{leg}_in"] - p[f"{leg}_out"]) for leg in LEGS) * p["qty"]
+    ltp_now = sum((quotes_out[leg].get("ltp") or p[f"{leg}_out"]) for leg in LEGS)
+    rs_ltp = (p["ltp_in"] - ltp_now) * p["qty"]
+    log_quotes(datetime.now(IST), spot, quotes_out["ce"], quotes_out["pe"], f"exit: {why}")
+    p.pop("exit_try_at", None)
     state["closed"].append({**p, "closed": datetime.now(IST).isoformat(timespec="seconds"), "why": why,
-                            "spot_out": spot, "ce_out": ce_out, "pe_out": pe_out, "rs": rs, "rs_ltp": rs_ltp})
+                            "spot_out": spot, "rs": rs, "rs_ltp": rs_ltp})
     state["position"] = None
     save_state(state)
-    log(f"PAPER BUY BACK straddle ({why}): {p['ce']} at the ask {ce_out:.2f}, {p['pe']} at the ask {pe_out:.2f}; "
-        f"NIFTY {spot}; Rs {rs:+,.0f} at bid/ask, Rs {rs_ltp:+,.0f} at LTP (before charges)")
+    log(f"{'LIVE' if p['live'] else 'DRY'} BUY BACK straddle ({why}): {p['ce']} at {p['ce_out']:.2f} "
+        f"({p.get('ce_how')}), {p['pe']} at {p['pe_out']:.2f} ({p.get('pe_how')}); NIFTY {spot}; "
+        f"Rs {rs:+,.0f} at {'fills' if p['live'] else 'bid/ask'}, Rs {rs_ltp:+,.0f} at LTP (before charges)")
     return True
+
+
+def closed_outside(client, state) -> str | None:
+    """A live leg flat at the broker (backstop fill or a hand exit): mark it and say why, else None."""
+    p = state["position"]
+    if not p or not p["live"]:
+        return None
+    gone = []
+    for leg in LEGS:
+        if (p.get(f"{leg}_qty") or 0) > 0 and net_quantity(client, p[leg]) == 0:
+            gone.append(leg)
+    if not gone:
+        return None
+    time.sleep(OUTSIDE_RECHECK_SECONDS)
+    reasons = []
+    for leg in gone:
+        if net_quantity(client, p[leg]) != 0:
+            continue
+        st, price = stop_order_state(client, p.get(f"{leg}_stop_id"))
+        if st == "filled":
+            how = "backstop"
+        else:
+            how = "closed outside the strategy"
+            if p.get(f"{leg}_stop_id") and not _cancel(client, p[f"{leg}_stop_id"]):
+                log(f"COULD NOT CANCEL backstop {p[f'{leg}_stop_id']} on {p[leg]} - CANCEL IT BY HAND AT THE BROKER")
+        q = book(client, p[leg])
+        p[f"{leg}_out"] = price or q.get("ask") or q.get("ltp") or p[f"{leg}_in"]
+        p[f"{leg}_qty"], p[f"{leg}_how"], p[f"{leg}_stop_id"] = 0, how, None
+        reasons.append(f"{p[leg]} {how}")
+        log(f"{p[leg]} is flat at the broker ({how}), out at {p[f'{leg}_out']:.2f}")
+    save_state(state)
+    return "; ".join(reasons) or None
 
 
 def summary(state) -> None:
@@ -378,8 +824,9 @@ def summary(state) -> None:
         return
     net = [t["rs"] for t in tot]
     w, lo = sum(x for x in net if x > 0), -sum(x for x in net if x < 0)
-    log(f"trades so far {len(tot)}: win {sum(x > 0 for x in net) / len(tot) * 100:.0f}%, "
-        f"PF {w / lo if lo else float('inf'):.2f}, Rs {sum(net):+,.0f} at bid/ask, "
+    live = sum(1 for t in tot if t.get("live"))
+    log(f"trades so far {len(tot)} ({live} live): win {sum(x > 0 for x in net) / len(tot) * 100:.0f}%, "
+        f"PF {w / lo if lo else float('inf'):.2f}, Rs {sum(net):+,.0f} at bid/ask or fills, "
         f"Rs {sum(t['rs_ltp'] for t in tot):+,.0f} at LTP (before charges, about Rs 150-250 a day)")
 
 
@@ -390,19 +837,31 @@ def summary(state) -> None:
 def manage(client, state, today: date) -> None:
     """Watch the open straddle until a stop or 15:15."""
     p = state["position"]
-    log(f"watching: range {p['lo']:.0f} - {p['hi']:.0f}, premium stop {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}")
+    log(f"watching: range {p['lo']:.0f} - {p['hi']:.0f}, premium stop {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}"
+        f"{', LIVE' if p['live'] else ''}")
     last_bar = None
+    next_outside = time.monotonic() + OUTSIDE_CHECK_SECONDS
+    exit_why = None                 # once an exit starts it is retried until flat
     while not _shutdown and state["position"]:
         now = datetime.now(IST)
-        if now >= at(today, SQUARE_OFF):
-            if leave(client, state, "15:15 exit"):
+        if exit_why:
+            if leave(client, state, exit_why):
                 break
             time.sleep(POLL_SECONDS)
             continue
+        if now >= at(today, SQUARE_OFF):
+            exit_why = "15:15 exit"
+            continue
+        if p["live"] and time.monotonic() >= next_outside:
+            next_outside = time.monotonic() + OUTSIDE_CHECK_SECONDS
+            gone = closed_outside(client, state)
+            if gone:
+                exit_why = f"leg closed at the broker ({gone})"
+                continue
         spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
         if spot and range_broken(float(spot), p["lo"], p["hi"]):
-            if leave(client, state, f"range stop: NIFTY {float(spot):.2f} outside {p['lo']:.0f} - {p['hi']:.0f}"):
-                break
+            exit_why = f"range stop: NIFTY {float(spot):.2f} outside {p['lo']:.0f} - {p['hi']:.0f}"
+            continue
         m = (now.hour * 60 + now.minute) // BAR_MINUTES * BAR_MINUTES
         bar_close = datetime.combine(today, dtime(m // 60, m % 60), tzinfo=IST) + timedelta(seconds=BAR_DELAY)
         if now >= bar_close and last_bar != bar_close:
@@ -413,11 +872,12 @@ def manage(client, state, today: date) -> None:
                 comb = ce["ltp"] + pe["ltp"]
                 log(f"open straddle: NIFTY {spot}, combined ltp {comb:.2f} (entry {p['ltp_in']:.2f}), "
                     f"buy-back at ask {(ce.get('ask') or 0) + (pe.get('ask') or 0):.2f}")
-                if premium_stop_hit(comb, p["ltp_in"]) and leave(
-                        client, state, f"premium stop: combined ltp {comb:.2f} >= "
-                                       f"{(1 + PREMIUM_STOP) * p['ltp_in']:.2f}"):
-                    break
+                if premium_stop_hit(comb, p["ltp_in"]):
+                    exit_why = f"premium stop: combined ltp {comb:.2f} >= {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}"
+                    continue
         time.sleep(POLL_SECONDS)
+    if state["position"] and state["position"].get("live"):
+        log("WARNING: stopping with a LIVE straddle open; the backstops and the broker's MIS square-off remain")
 
 
 def main() -> int:
@@ -426,9 +886,10 @@ def main() -> int:
     client = build_client()
     now = datetime.now(IST)
     today = now.date()
-    log(f"{STRATEGY_TAG} starting, PAPER - no order is sent: sell ATM CE + PE (nearest weekly) at "
-        f"{ENTRY_AT:%H:%M}; exit on NIFTY outside 09:15 open +/- {RANGE_E:g} x E (E = open x VIX / 100 / "
-        f"sqrt(252)), combined premium +{PREMIUM_STOP:.0%}, or {SQUARE_OFF:%H:%M}; {LOTS} lot; skip the day if "
+    log(f"{STRATEGY_TAG} starting, {'DRY_RUN - no order is sent' if DRY_RUN else 'LIVE - REAL ORDERS'}: "
+        f"sell ATM CE + PE (nearest weekly) at {ENTRY_AT:%H:%M}; exit on NIFTY outside 09:15 open +/- "
+        f"{RANGE_E:g} x E (E = open x VIX / 100 / sqrt(252)), combined premium +{PREMIUM_STOP:.0%}, or "
+        f"{SQUARE_OFF:%H:%M}; {LOTS} lot {PRODUCT}; backstop {BACKSTOP_MULT:g}x per leg; skip the day if "
         f"yesterday's range > {SKIP_PREV_RANGE_E:g} E or the 09:15 candle > {SKIP_FIRST_BAR_E:g} E")
     if now.weekday() >= 5:
         log("weekend; nothing to do")
@@ -442,6 +903,9 @@ def main() -> int:
         save_state(state)
     try:
         if state["position"]:
+            state["position"].setdefault("live", False)
+            for leg in LEGS:
+                state["position"].setdefault(f"{leg}_qty", state["position"].get("qty", 0))
             log("resuming today's open straddle")
             manage(client, state, today)
         elif not state["done"]:
