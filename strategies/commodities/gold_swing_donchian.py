@@ -86,6 +86,7 @@ POINT_VALUE = 10.0                  # rupees per Rs 1 move in the quoted price, 
 
 DONCHIAN_BARS = 55                  # breakout lookback, hourly candles
 TRAIL_ATR = 4.0                     # trailing stop distance in ATRs
+CATCH_UP = True                     # at startup, flat: take up a trade the rule opened while the script was down
 ATR_PERIOD = 14                     # ATR(14) on hourly candles, Wilder smoothing
 BAR_MINUTES = 60
 HISTORY_DAYS = 14                   # calendar days of 5m bars fetched to build the hourly candles
@@ -415,6 +416,52 @@ def on_hourly_close(client, state, contract: str, now: datetime) -> None:
     state["last_bar"] = last.isoformat()
 
 
+def catch_up(client, state, contract: str, now: datetime) -> None:
+    """At startup, flat: replay the fetched candles with the rule and take up a trade it still holds.
+
+    Without this a script started late (or restarted) stays flat through a breakout that fired
+    while it was down, and a swing system holds for days. The replay runs up to the second-last
+    completed candle; the last one is left to on_hourly_close (stop check, trail, new signal).
+    A trade taken up this way is entered at the current price (no credit for the missed move),
+    with the rule's own trailing stop, and only if that price has not already crossed the stop.
+    """
+    if not CATCH_UP or state["position"] or state.get("pending"):
+        return
+    bars = completed_hourly(client, contract, now)
+    n = len(bars)
+    if n < DONCHIAN_BARS + ATR_PERIOD + 1:
+        log(f"catch-up: only {n} hourly candles; skipped")
+        return
+    a = atr_series(bars).to_numpy()
+    o, h, lo, c = (bars[k].to_numpy(float) for k in ("open", "high", "low", "close"))
+    pos = None
+    for i in range(n - 1):                      # candles 0 .. n-2; an entry may fill at candle n-1's open
+        if pos:
+            side, entry, trail, ei = pos
+            if i >= ei and ((lo[i] <= trail) if side > 0 else (h[i] >= trail)):
+                pos = None
+            elif i >= ei:
+                nt = trail_from(c[i], a[i], side)
+                pos = (side, entry, max(trail, nt) if side > 0 else min(trail, nt), ei)
+        if pos is None:
+            sig = signal_at(bars, i)
+            if sig:
+                pos = (sig, o[i + 1], trail_from(c[i], a[i], sig), i + 1)
+    state["last_bar"] = bars.index[n - 2].isoformat()
+    if pos is None:
+        log("catch-up: the rule is flat now; nothing to take up")
+        return
+    side, entry, trail, ei = pos
+    px = ltp(client, contract)
+    if px is None or ((px <= trail) if side > 0 else (px >= trail)):
+        log(f"catch-up: rule {'LONG' if side > 0 else 'SHORT'} since {bars.index[ei]:%d %b %H:%M} @ {entry:.1f}, "
+            f"but price {px} is past its trail {trail:.1f}; staying flat")
+        return
+    open_position(client, state, contract, side, trail,
+                  f"catch-up: rule {'long' if side > 0 else 'short'} since {bars.index[ei]:%d %b %H:%M} "
+                  f"@ {entry:.1f} while the script was not running")
+
+
 def watch(client, state, until: float) -> None:
     while time.monotonic() < until and not _shutdown:
         p = state["position"]
@@ -452,6 +499,7 @@ def main() -> int:
         f"{DONCHIAN_BARS}-candle Donchian breakout both sides, trail {TRAIL_ATR:g} x ATR{ATR_PERIOD}, "
         f"{LOTS} lot(s) {PRODUCT}, roll {ROLL_DAYS_BEFORE_EXPIRY} days before expiry")
     state = load_state()
+    caught = False
     try:
         while not _shutdown:
             now = datetime.now(IST)
@@ -472,6 +520,12 @@ def main() -> int:
             if state.get("pending") and not state["position"] and now < close_dt:
                 pe = state.pop("pending")
                 open_position(client, state, contract, pe["side"], pe["trail"], pe["why"] + " (next open)")
+            if not caught and now < close_dt:
+                caught = True
+                try:
+                    catch_up(client, state, contract, now)
+                except Exception as exc:  # noqa: BLE001 - catch-up must never stop the strategy
+                    log(f"catch-up failed: {exc!r}")
             try:
                 on_hourly_close(client, state, contract, now)
             except Exception as exc:  # noqa: BLE001 - one bad candle must not kill the day

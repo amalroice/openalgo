@@ -87,6 +87,7 @@ RSI_PERIOD = 2
 RSI_ENTRY = 10.0                    # long below this, short above 100 - this
 RSI_EXIT = 60.0                     # long exits above this, short below 100 - this
 MAX_CANDLES = 20                    # time exit, candles held including the entry candle
+CATCH_UP = True                     # at startup, flat: take up a trade the rule opened while the script was down
 BAR_MINUTES = 240
 HISTORY_DAYS = 25                   # calendar days of 5m bars fetched to build the 4h candles
 ROLL_DAYS_BEFORE_EXPIRY = 3         # move to the next contract this many days before expiry
@@ -454,6 +455,51 @@ def on_candle_close(client, state, contract: str, now: datetime) -> None:
     state["last_bar"] = last.isoformat()
 
 
+def catch_up(client, state, contract: str, now: datetime) -> None:
+    """At startup, flat: replay the fetched 4h candles with the rule and take up a trade it still holds.
+
+    Decisions at a candle's close fill at the next candle's open, as live. The replay runs over
+    candles 0 .. n-2 (a decision on n-2 is applied at n-1's open); candle n-1 is left to
+    on_candle_close. A trade taken up is entered at the current price (no credit for the missed
+    move) and keeps the rule's entry candle, so the MAX_CANDLES time exit stays where the rule has it.
+    """
+    if not CATCH_UP or state["position"] or state.get("pending"):
+        return
+    bars = completed_candles(client, contract, now)
+    n = len(bars)
+    if n < TREND_SMA + 6:
+        log(f"catch-up: only {n} 4h candles; skipped")
+        return
+    ind = indicators(bars["close"])
+    pos, pend = None, None
+    for i in range(n - 1):
+        if pend is not None:                      # fill at this candle's open
+            pos = {"side": pend, "ei": i} if pend else None
+            pend = None
+        r = ind.iloc[i]
+        if pos is not None:
+            if exit_signal(pos["side"], r["rsi"], i - pos["ei"] + 1):
+                pend = 0
+            continue
+        sig = entry_signal(r["close"], r["sma"], r["rsi"])
+        if sig:
+            pend = sig
+    if pend is not None:                          # decision on candle n-2, filled at n-1's open
+        pos = {"side": pend, "ei": n - 1} if pend else None
+    state["last_bar"] = bars.index[n - 2].isoformat()
+    if pos is None:
+        log("catch-up: the rule is flat now; nothing to take up")
+        return
+    held = n - pos["ei"]
+    if held >= MAX_CANDLES:
+        log(f"catch-up: rule trade from {bars.index[pos['ei']]:%d %b %H:%M} is at its {MAX_CANDLES}-candle limit; staying flat")
+        return
+    open_position(client, state, contract, pos["side"],
+                  f"catch-up: rule {'long' if pos['side'] > 0 else 'short'} since {bars.index[pos['ei']]:%d %b %H:%M} "
+                  f"while the script was not running",
+                  entry_bar=bars.index[pos["ei"]].isoformat())
+
+
 def summary(state) -> None:
     today = str(datetime.now(IST).date())
     done = [t for t in state["closed"] if t["closed"].startswith(today)]
@@ -484,6 +530,7 @@ def main() -> int:
         f"roll {ROLL_DAYS_BEFORE_EXPIRY} days before expiry")
     state = load_state()
     state.setdefault("pending", None)
+    caught = False
     try:
         while not _shutdown:
             now = datetime.now(IST)
@@ -503,6 +550,12 @@ def main() -> int:
             if now < close_dt:
                 roll_if_needed(client, state, contract)
                 do_pending(client, state, contract)
+                if not caught:
+                    caught = True
+                    try:
+                        catch_up(client, state, contract, now)
+                    except Exception as exc:  # noqa: BLE001 - catch-up must never stop the strategy
+                        log(f"catch-up failed: {exc!r}")
             try:
                 on_candle_close(client, state, contract, now)
             except Exception as exc:  # noqa: BLE001 - one bad candle must not kill the day
