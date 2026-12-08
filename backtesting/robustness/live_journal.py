@@ -83,7 +83,9 @@ PARTIAL = re.compile(
     r"^\[(\S+ \S+) IST\] (\S+) partly closed outside the strategy: broker holds (\d+) of (\d+)"
 )
 STOPFILL = re.compile(r"^\[(\S+ \S+) IST\] resting stop \S+ filled on (\S+);")
-RESTING = re.compile(r"broker stop resting: \d+ (\S+) trigger ([\d.]+)")
+# BANKNIFTY CPR names only the order id: "resting stop 261204000381421 filled at the broker"
+STOPFILL_ID = re.compile(r"^\[(\S+ \S+) IST\] resting stop (\S+) filled at the broker")
+RESTING = re.compile(r"broker stop resting: \d+ (\S+) trigger ([\d.]+)(?: limit [\d.]+ -> (\S+))?")
 EST = re.compile(r"option (?:\S+ )?([\d.]+) -> ([\d.]+)")
 # SENSEX logs its own fills inside the signal / entry / exit lines
 SX_SIG = re.compile(
@@ -117,7 +119,7 @@ def parse(prefix: str) -> list[dict]:
     files = sorted(
         f for f in LOGS.glob(f"{prefix}_*_IST.log") if f.name[len(prefix) + 1 :][:8] >= START
     )
-    trades, open_pos, trigger, pending = [], {}, {}, {}
+    trades, open_pos, trigger, pending, stop_sym = [], {}, {}, {}, {}
     for f in files:
         lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
         for i, ln in enumerate(lines):
@@ -151,6 +153,8 @@ def parse(prefix: str) -> list[dict]:
             r = RESTING.search(ln)
             if r:
                 trigger[r.group(1)] = float(r.group(2))
+                if r.group(3):
+                    stop_sym[r.group(3)] = r.group(1)
             m = FILL.match(ln)
             if m:
                 ts, side, qty, sym, px = (
@@ -217,14 +221,29 @@ def parse(prefix: str) -> list[dict]:
                 trades.append(p)
                 continue
             m = STOPFILL.match(ln)
-            if m and m.group(2) in open_pos:
-                p = open_pos.pop(m.group(2))
+            sym = m.group(2) if m else None
+            if not m:
+                m = STOPFILL_ID.match(ln)
+                sym = stop_sym.get(m.group(2)) if m else None
+            if m and sym in open_pos:
+                p = open_pos.pop(sym)
                 p["exit_time"] = m.group(1)
                 p["exits"].append((m.group(1), _left(p)))
                 p["unpriced"].append(
-                    {"qty": _left(p), "est": trigger.get(m.group(2), np.nan), "kind": "broker stop"}
+                    {"qty": _left(p), "est": trigger.get(sym, np.nan), "kind": "broker stop"}
                 )
                 trades.append(p)
+    # A position still open when its log ends (script stopped, or an exit the parser does not
+    # know) was dropped silently before; on a finished day it is reported, price needed.
+    today = datetime.now().strftime("%Y-%m-%d")
+    for sym, p in list(open_pos.items()):
+        if p["entry_time"][:10] < today and _left(p) > 0:
+            p = open_pos.pop(sym)
+            p["exit_time"] = ""
+            p["exits"] = []          # no known exit time: left out of the R checks
+            p["unpriced"].append({"qty": _left(p), "est": np.nan, "kind": "log ended open"})
+            trades.append(p)
+    trades.sort(key=lambda p: p["entry_time"])
     return trades
 
 

@@ -31,6 +31,7 @@ STRATEGIES = {
     "banknifty_cpr_price_action": "BankNifty CPR",
     "sector_920_momentum": "Sector 920",
     "sensex_cluster_breakout": "Sensex cluster",
+    "nifty_vix_range_straddle": "VIX straddle",   # name must match LIVE_GUARD_NAME in the script
 }
 
 TS = r"\[(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}):\d{2} IST\]"
@@ -136,9 +137,18 @@ def nifty(day: str, path: Path, estimates: dict) -> list[dict]:
     return rows
 
 
-def banknifty(day: str, path: Path) -> list[dict]:
+def banknifty(day: str, path: Path, estimates: dict | None = None) -> list[dict]:
+    """One row per EXIT line.
+
+    A broker-stop or hand exit logs the option LTP when the script noticed, not the
+    fill. The real price in estimates.json ("date|SYMBOL") replaces it; without one a
+    broker-stop exit is priced at its stop trigger (a stop fills there or worse), so
+    the live guard never counts a stopped-out trade as a win.
+    """
+    estimates = estimates or {}
     rows = []
     entry_qty = entry_time = entry_sym = None
+    trigger: dict[str, float] = {}
     for ln in lines(path):
         ts = re.match(TS, ln)
         if not ts:
@@ -146,16 +156,71 @@ def banknifty(day: str, path: Path) -> list[dict]:
         m = re.search(r"order COMPLETE BUY (\d+) (\S+) -> \S+ at", ln)
         if m:
             entry_qty, entry_sym, entry_time = int(m.group(1)), m.group(2), ts.group(2)
-        m = re.search(r"(LIVE|PAPER) EXIT ([^:]+): \S+ \(\w+\) (long|short) .*?option ([\d.]+) -> ([\d.]+) .*?" + RS, ln)
+        m = re.search(r"broker stop resting: \d+ (\S+) trigger ([\d.]+)", ln)
         if m:
+            trigger[m.group(1)] = float(m.group(2))
+        m = re.search(r"(LIVE|PAPER|DRY) EXIT ([^:]+): \S+ \(\w+\) (long|short) .*?option ([\d.]+) -> ([\d.]+) .*?" + RS, ln)
+        if m:
+            why = m.group(2).strip()
+            entry_px, exit_px, pnl, note = float(m.group(4)), float(m.group(5)), rupees(m.group(6)), "logged"
+            est = estimates.get(f"{day}|{entry_sym}") if entry_sym else None
+            if why in ("broker-stop", "closed-outside"):
+                if est:
+                    exit_px, note = est["price"], "estimated"
+                elif why == "broker-stop" and entry_sym in trigger:
+                    exit_px, note = trigger[entry_sym], "estimated (stop trigger, fill not logged)"
+                else:
+                    note = "estimated (LTP when noticed, fill not logged)"
+                if exit_px != float(m.group(5)) and entry_qty:
+                    pnl = round((exit_px - entry_px) * entry_qty, 2)
             rows.append({
-                "date": day, "strategy": "BankNifty CPR", "mode": m.group(1).title(),
+                "date": day, "strategy": "BankNifty CPR", "mode": "Live" if m.group(1) == "LIVE" else "Paper",
                 "side": m.group(3).title(), "instrument": entry_sym or "BANKNIFTY option",
                 "entry_time": entry_time or "", "exit_time": ts.group(2), "qty": entry_qty,
-                "entry_px": float(m.group(4)), "exit_px": float(m.group(5)),
-                "pnl_rs": rupees(m.group(6)), "exit_reason": m.group(2).strip(), "price_note": "logged",
+                "entry_px": entry_px, "exit_px": exit_px,
+                "pnl_rs": pnl, "exit_reason": why, "price_note": note,
             })
             entry_qty = entry_time = entry_sym = None
+    return rows
+
+
+def straddle(day: str, path: Path) -> list[dict]:
+    """Short ATM straddle: one row per SELL / BUY BACK pair, P&L as logged (bid/ask on paper, fills live).
+
+    Reads both log formats: "PAPER SELL straddle" (to 2026-12-08) and "DRY|LIVE SELL straddle".
+    """
+    rows = []
+    entry = None
+    for ln in lines(path):
+        ts = re.match(TS, ln)
+        if not ts:
+            continue
+        m = re.search(r"(PAPER|DRY|LIVE) SELL straddle (\S+?)(?: \(expiry day\))?: (\S+) at the (?:bid|fill) ([\d.]+)"
+                      r".*?\+ (\S+) at the (?:bid|fill) ([\d.]+).*?x(\d+);", ln)
+        if m:
+            entry = {"mode": "Live" if m.group(1) == "LIVE" else "Paper", "expiry": m.group(2),
+                     "legs": f"{m.group(3)} + {m.group(5)}", "entry_px": float(m.group(4)) + float(m.group(6)),
+                     "qty": int(m.group(7)), "entry_time": ts.group(2)}
+            continue
+        m = re.search(r"(PAPER|DRY|LIVE) BUY BACK straddle \((.*?)\): \S+ at (?:the ask )?([\d.]+)(?: \([^)]*\))?, "
+                      r"\S+ at (?:the ask )?([\d.]+).*?" + RS, ln)
+        if m and entry:
+            rows.append({
+                "date": day, "strategy": "VIX straddle", "mode": entry["mode"], "side": "Short",
+                "instrument": entry["legs"], "entry_time": entry["entry_time"], "exit_time": ts.group(2),
+                "qty": entry["qty"], "entry_px": round(entry["entry_px"], 2),
+                "exit_px": round(float(m.group(3)) + float(m.group(4)), 2), "pnl_rs": rupees(m.group(5)),
+                "exit_reason": m.group(2).strip(),
+                "price_note": "logged (fills)" if entry["mode"] == "Live" else "logged (bid/ask)",
+            })
+            entry = None
+    if entry:
+        rows.append({
+            "date": day, "strategy": "VIX straddle", "mode": entry["mode"], "side": "Short",
+            "instrument": entry["legs"], "entry_time": entry["entry_time"], "exit_time": "",
+            "qty": entry["qty"], "entry_px": round(entry["entry_px"], 2), "exit_px": None, "pnl_rs": None,
+            "exit_reason": "log ended with the straddle open", "price_note": "missing",
+        })
     return rows
 
 
@@ -185,8 +250,13 @@ def sector(day: str, path: Path) -> list[dict]:
     return rows
 
 
-def sensex(day: str, path: Path) -> list[dict]:
-    """Rs is logged per lot; an exit line closes its share of the entry's lots."""
+def sensex(day: str, path: Path, estimates: dict | None = None) -> list[dict]:
+    """Rs is logged per lot; an exit line closes its share of the entry's lots.
+
+    A hand exit ("closed outside the strategy") logs the option LTP when the script
+    noticed, not the fill; a real price in estimates.json ("date|SYMBOL") replaces it.
+    """
+    estimates = estimates or {}
     rows = []
     trade = None
     for ln in lines(path):
@@ -203,6 +273,10 @@ def sensex(day: str, path: Path) -> list[dict]:
             continue
         if not trade:
             continue
+        m = re.search(r"LIVE entry \S+: filled ([\d.]+) x", ln)
+        if m:
+            trade["entry_px"] = float(m.group(1))   # the real fill, not the signal-time premium
+            continue
         # A partial exit names its lots, "EXIT lock stop (1 lot): ..."; a full exit closes what is left.
         m = re.search(r"\[boxatr\] (LIVE|PAPER) EXIT ([^:(]+?)(?: \((\d+) lot\))?:.*?option ([\d.]+) -> ([\d.]+) "
                       r".*?" + RS + " per lot", ln)
@@ -212,7 +286,14 @@ def sensex(day: str, path: Path) -> list[dict]:
             trade["left"] -= lots
             if trade["entry_px"] is None:
                 trade["entry_px"] = float(m.group(4))
-            trade["exits"].append((ts.group(2), m.group(2).strip(), float(m.group(5)), rupees(m.group(6)), lots))
+            exit_px, per_lot = float(m.group(5)), rupees(m.group(6))
+            est = estimates.get(f"{day}|{trade['instrument']}") if "closed outside" in ln else None
+            if est:
+                lot_qty = per_lot / (exit_px - trade["entry_px"]) if exit_px != trade["entry_px"] else 0
+                per_lot = round((est["price"] - trade["entry_px"]) * lot_qty, 2)
+                exit_px = est["price"]
+                trade["estimated"] = True
+            trade["exits"].append((ts.group(2), m.group(2).strip(), exit_px, per_lot, lots))
         if trade["exits"] and (trade["left"] <= 0 or "day summary" in ln):
             pnl = sum(e[3] * e[4] for e in trade["exits"])
             rows.append({
@@ -222,7 +303,7 @@ def sensex(day: str, path: Path) -> list[dict]:
                 "exit_px": round(sum(e[2] * e[4] for e in trade["exits"]) / max(1, sum(e[4] for e in trade["exits"])), 2),
                 "pnl_rs": round(pnl, 2),
                 "exit_reason": " + ".join(dict.fromkeys(e[1] for e in trade["exits"])),
-                "price_note": "logged",
+                "price_note": "estimated" if trade.get("estimated") else "logged",
             })
             trade = None
     return rows
@@ -234,14 +315,16 @@ def collect() -> list[dict]:
     rows = []
     for prefix in STRATEGIES:
         for day, path in log_files(prefix):
-            if prefix.startswith("nifty"):
+            if prefix == "nifty_2candle_vwap_sma45":
                 rows += nifty(day, path, estimates)
-            elif prefix.startswith("banknifty"):
-                rows += banknifty(day, path)
-            elif prefix.startswith("sector"):
+            elif prefix == "nifty_vix_range_straddle":
+                rows += straddle(day, path)
+            elif prefix == "banknifty_cpr_price_action":
+                rows += banknifty(day, path, estimates)
+            elif prefix == "sector_920_momentum":
                 rows += sector(day, path)
             else:
-                rows += sensex(day, path)
+                rows += sensex(day, path, estimates)
     rows.sort(key=lambda r: (r["date"], r["entry_time"]))
     for i, r in enumerate(rows, 1):
         r["trade_id"] = i
