@@ -304,7 +304,7 @@ MAX_ADDS = 0                        # add-on lots per campaign; 0 = pyramid OFF 
 ITM_POINTS = 100                    # strike this far in the money; was ATM until 2026-09-29
 
 SESSION_OPEN = dtime(9, 15)
-NO_NEW_ENTRY_BEFORE = dtime(9, 30)
+NO_NEW_ENTRY_BEFORE = dtime(9, 15)  # 09:15 from 2026-12-10 (user); 09:30 until 2026-12-09
 NO_NEW_ENTRY_AFTER = dtime(14, 30)  # 14:30 from 2026-11-15 ("C"); 12:30 11-02..11-15, 13:30 10-31..11-02
 SQUARE_OFF = dtime(15, 0)
 SKIP_WEEKDAYS = ()                  # trade every weekday (Wednesday skip removed 2026-12-02, user)
