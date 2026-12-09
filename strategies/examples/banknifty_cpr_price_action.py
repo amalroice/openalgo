@@ -172,8 +172,8 @@ UNDERLYING = "BANKNIFTY"
 INDEX_EXCHANGE = "NSE_INDEX"
 FO_EXCHANGE = "NFO"
 
-I_UNDERSTAND_THIS_IS_LIVE = True    # False refuses real orders outside analyzer mode
-DRY_RUN = True                      # PAPER from 2026-12-07 12:45 (user); live 2026-11-11..12-07; True logs orders and places nothing
+I_UNDERSTAND_THIS_IS_LIVE = False   # SANDBOX-LIVE 2026-12-10..12-31 (user): orders sent, but only while OpenAlgo is in analyzer mode; True again for real money in Jan 2027
+DRY_RUN = False                     # live order path on from 2026-12-10, sandbox only; PAPER 12-07 12:45..12-09; live 11-11..12-07; True logs orders and places nothing
 PRODUCT = "MIS"
 LOTS = 1
 ITM_POINTS = 200                    # strike this far in the money
@@ -996,16 +996,22 @@ def check_exit(client, state: dict, price: float, source: str) -> None:
 # MAIN
 # =============================================================================
 
-def apply_live_guard() -> None:
+def apply_live_guard(client=None) -> None:
     """Stop rule (user, 2026-11-17): 30 live trades at PF <= 1 turns real orders off.
 
     Called only just before a new entry, while flat, so an open trade always
-    exits the way it entered.
+    exits the way it entered. Also re-checks analyzer mode before each entry
+    (it is global to the instance and can be switched off during the day): with
+    I_UNDERSTAND_THIS_IS_LIVE False, analyzer mode off or unreadable turns
+    DRY_RUN on for the rest of the run.
     """
     global DRY_RUN
     if not DRY_RUN and live_blocked("BankNifty CPR", log):
         DRY_RUN = True
         log("live guard: DRY_RUN is now on; no real orders from here")
+    if not DRY_RUN and not I_UNDERSTAND_THIS_IS_LIVE and (client is None or not assert_live_allowed(client)):
+        DRY_RUN = True
+        log("analyzer mode is not on: DRY_RUN is now on; no orders from here")
 
 
 def cycle(client, state: dict) -> dict:
@@ -1082,7 +1088,7 @@ def cycle(client, state: dict) -> dict:
     if ((spot <= sig["stop"]) or (spot >= sig["target"])) if long else ((spot >= sig["stop"]) or (spot <= sig["target"])):
         log(f"{head} | {sig['setup']} signal skipped: index {spot:.2f} already past stop or target")
         return state
-    apply_live_guard()
+    apply_live_guard(client)
     leg = resolve_leg(client, "CE" if long else "PE")
     if leg is None:
         log(f"{head} | {sig['setup']} signal skipped: option leg unresolved")

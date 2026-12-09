@@ -145,8 +145,8 @@ from live_guard import live_blocked
 # CONFIGURATION  (per-strategy env vars do not exist in the host - edit here)
 # =============================================================================
 
-I_UNDERSTAND_THIS_IS_LIVE = True    # must be True to run outside analyzer mode
-DRY_RUN = True                      # PAPER from 2026-12-08 to end of Dec 2026 (user: monthly loss limit hit); False = live; True = resolve and log, place nothing
+I_UNDERSTAND_THIS_IS_LIVE = False   # SANDBOX-LIVE 2026-12-10..12-31 (user): orders sent, but only while OpenAlgo is in analyzer mode; True again for real money in Jan 2027
+DRY_RUN = False                     # live order path on from 2026-12-10, sandbox only (see I_UNDERSTAND_THIS_IS_LIVE); PAPER 12-08..12-09; True = resolve and log, place nothing
 
 STRATEGY_TAG = "NIFTY_2CANDLE_VWAP_SMA45"
 UNDERLYING = "NIFTY"

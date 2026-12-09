@@ -88,8 +88,8 @@ UNDERLYING = "NIFTY"
 INDEX_EXCHANGE = "NSE_INDEX"
 FO_EXCHANGE = "NFO"
 
-DRY_RUN = True                      # PAPER until Jan 2027 (user, 2026-12-08); True logs orders and sends nothing
-I_UNDERSTAND_THIS_IS_LIVE = True    # False refuses real orders outside analyzer mode
+DRY_RUN = False                     # live order path on from 2026-12-10, sandbox only (user); PAPER 12-07..12-09; True logs orders and sends nothing
+I_UNDERSTAND_THIS_IS_LIVE = False   # SANDBOX-LIVE 2026-12-10..12-31 (user): orders sent, but only while OpenAlgo is in analyzer mode; True again for real money in Jan 2027
 PRODUCT = "MIS"
 LOTS = 1
 

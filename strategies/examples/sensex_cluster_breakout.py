@@ -218,7 +218,8 @@ COST_PTS = 10.0                     # assumed round-trip cost in the backtest
 # Live orders. TRADE_LIVE False makes every path paper-only again. Orders
 # follow the platform's Analyze (sandbox) versus Live mode, so this same code
 # can be dry run on the sandbox before real money is at risk.
-TRADE_LIVE = False                  # PAPER from 2026-12-07 12:45 (user); live 2026-11-16..12-07; False = paper, no order is sent
+TRADE_LIVE = True                   # live order path on from 2026-12-10, sandbox only (SANDBOX_ONLY); PAPER 12-07 12:45..12-09; live 11-16..12-07; False = paper, no order is sent
+SANDBOX_ONLY = True                 # SANDBOX-LIVE 2026-12-10..12-31 (user): orders sent, but only while OpenAlgo is in analyzer mode; a new entry goes to paper if analyzer mode is off or unreadable. False for real money in Jan 2027
 LIVE_LOTS = 1                       # 1 plain-trail runner lot from 2026-12-02 (user: losses too big); 2 (lock + runner) 11-16..12-01
 LIVE_PRODUCT = "MIS"                # intraday; broker end-of-day square-off is the backstop
 ORDER_POLL_TRIES = 10               # 1s reads a market order is given to fill
@@ -1707,8 +1708,8 @@ def cycle(client, state: dict) -> dict:
             legs[opt_type] = (leg, option_ltp(client, leg["symbol"]) if leg else None)
         leg, premium = legs[opt_type]
         shown = f"{premium:.2f}" if premium is not None else "unknown"
-        apply_live_guard()
-        head = "LIVE signal" if TRADE_LIVE else "PAPER"
+        send = apply_live_guard(client)
+        head = "LIVE signal" if send else "PAPER"
         gap = gate_quotes.get("gap")
         mult = lot_multiplier(gap)
         pos_legs = initial_legs(stop, mult)
@@ -1731,7 +1732,7 @@ def cycle(client, state: dict) -> dict:
             "lotsize": leg["lotsize"] if leg else 0, "premium_in": premium,
             "legs": pos_legs, "lots": lots, "atr": float(atr), "gap": gap,
         }
-        if TRADE_LIVE:
+        if send:
             if not leg:
                 log(f"[{name}] live entry skipped: option unresolved; staying flat")
                 continue
@@ -1784,16 +1785,39 @@ def summary(state: dict) -> None:
             f"{gross - COST_PTS * lots:+.2f} after cost ({lots} lot exits){avg_slip}")
 
 
-def apply_live_guard() -> None:
+def analyzer_on(client) -> bool:
+    """True only when OpenAlgo reports analyzer (sandbox) mode; a failed read counts as off."""
+    for attempt in range(1, 4):
+        try:
+            st = client.analyzerstatus()
+        except Exception as exc:  # noqa: BLE001 - a blip must not stop the strategy
+            log(f"analyzer status raised {exc!r} (attempt {attempt}/3)")
+            st = None
+        if ok(st):
+            return bool((st.get("data") or {}).get("analyze_mode"))
+        if attempt < 3:
+            time.sleep(2)
+    log(f"cannot read analyzer status: {st}")
+    return False
+
+
+def apply_live_guard(client=None) -> bool:
     """Stop rule (user, 2026-11-17): 30 live trades at PF <= 1 turns real orders off.
 
     Called just before a new entry. An open position exits by its own
     buy_orderid, not by TRADE_LIVE, so it is never stranded by the switch.
+    With SANDBOX_ONLY, this entry is paper unless analyzer mode is on (checked
+    each entry, since the mode is global to the instance). Returns whether
+    this entry may send orders.
     """
     global TRADE_LIVE
     if TRADE_LIVE and live_blocked("Sensex cluster", log):
         TRADE_LIVE = False
         log("live guard: TRADE_LIVE is now off; paper from here")
+    if TRADE_LIVE and SANDBOX_ONLY and (client is None or not analyzer_on(client)):
+        log("SANDBOX_ONLY: analyzer mode is not on; this entry is paper, no order is sent")
+        return False
+    return TRADE_LIVE
 
 
 def main() -> int:
