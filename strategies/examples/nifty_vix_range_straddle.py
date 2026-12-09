@@ -32,6 +32,14 @@ Live order path (built 2026-12-08, used only when DRY_RUN = False):
       the remaining leg is bought back.
     - P&L uses the broker's average fill prices; a missing fill falls back to the bid / ask.
 
+10:00 SHADOW (added 2026-12-09, user): a second, logging-only straddle sold at SHADOW_ENTRY_AT under the
+same rules (same 09:15-open range and E, same day filter, its own 25% premium stop, 15:15 exit), to compare a
+10:00 entry with 09:20 on real bid/ask through December. It never sends an order, whatever DRY_RUN says.
+No trade if NIFTY already left the range before 10:00. Its log lines start "[shadow 10:00]", its trades are
+kept under "shadow" in the state file, and its quotes go to vix_straddle_shadow_quotes.csv, so the live
+tracker never counts it. The modelled backtest (2016-10..2026-12) favoured 10:00 over 10 years (PF 1.67 vs
+1.37) but not in the last year, and the model is least reliable near the open, hence the shadow.
+
 PAPER fills are the real book: sell at the BID on entry, buy back at the ASK on exit, so the logged P&L
 carries the real spread. Each 5 minutes while open the real CE / PE bid, ask and LTP go to
 strategies/state/vix_straddle_quotes.csv, so the backtest's modelled premiums can be checked.
@@ -91,6 +99,8 @@ SKIP_PREV_RANGE_E = 1.6             # skip the day if yesterday's high-low > thi
 SKIP_FIRST_BAR_E = 0.4              # skip the day if the 09:15 candle's high-low > this x E
 ENTRY_AT = dtime(9, 20)             # entry right after the 09:15 candle closes
 LATEST_ENTRY = dtime(9, 25)         # started later than this: no trade today (the backtest enters at 09:20)
+SHADOW_ENTRY_AT = dtime(10, 0)      # logging-only shadow straddle entry (2026-12-09, user); never sends orders
+SHADOW_LATEST_ENTRY = dtime(10, 5)  # the shadow is not opened after this
 SQUARE_OFF = dtime(15, 15)
 BAR_MINUTES = 5
 BAR_DELAY = 8                       # seconds after a candle closes before acting on it
@@ -115,6 +125,7 @@ IST = ZoneInfo("Asia/Kolkata")
 STATE_DIR = Path(__file__).resolve().parents[1] / "state"   # strategies/state, from any working folder
 STATE_FILE = STATE_DIR / "vix_straddle.json"
 QUOTES_FILE = STATE_DIR / "vix_straddle_quotes.csv"
+SHADOW_QUOTES_FILE = STATE_DIR / "vix_straddle_shadow_quotes.csv"
 LEGS = ("ce", "pe")
 
 _shutdown = False
@@ -324,11 +335,12 @@ def atm_legs(client, expiry: str) -> dict | None:
     return legs
 
 
-def log_quotes(stamp: datetime, spot: float | None, ce: dict, pe: dict, why: str) -> None:
+def log_quotes(stamp: datetime, spot: float | None, ce: dict, pe: dict, why: str, path: Path | None = None) -> None:
+    path = path or QUOTES_FILE
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
-        new = not QUOTES_FILE.exists()
-        with QUOTES_FILE.open("a", newline="", encoding="utf-8") as f:
+        new = not path.exists()
+        with path.open("a", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             if new:
                 w.writerow(["time", "event", "spot", "ce_bid", "ce_ask", "ce_ltp", "pe_bid", "pe_ask", "pe_ltp"])
@@ -662,6 +674,8 @@ def enter(client, state, today: date) -> None:
     e = expected_move(day_open, vix)
     lo, hi = day_open - RANGE_E * e, day_open + RANGE_E * e
     why = skip_reason(ctx["prev_range"], ctx["first_bar"], e)
+    state["range"] = {"day": str(today), "vix": vix, "open": day_open, "E": e, "lo": lo, "hi": hi, "skip": why}
+    save_state(state)
     log(f"EXPECTED RANGE: VIX {vix:.2f}, open {day_open:.2f}, E {e:.0f} pts, range {lo:.0f} - {hi:.0f} "
         f"({RANGE_E:g} E); yesterday ({ctx['prev_day']}) range {ctx['prev_range']:.0f} pts = "
         f"{ctx['prev_range'] / e:.2f} E, 09:15 candle {ctx['first_bar']:.0f} pts = {ctx['first_bar'] / e:.2f} E")
@@ -831,6 +845,181 @@ def summary(state) -> None:
 
 
 # =============================================================================
+# 10:00 SHADOW (logging only)
+# =============================================================================
+
+def today_extremes(client, today: date, until: dtime) -> tuple[float, float] | None:
+    """(high, low) of today's NIFTY 5m candles that closed by `until`, or None."""
+    try:
+        res = client.history(symbol=UNDERLYING, exchange=INDEX_EXCHANGE, interval="5m",
+                             start_date=str(today), end_date=str(today))
+    except Exception as exc:  # noqa: BLE001
+        log(f"[shadow 10:00] history raised {exc!r}")
+        return None
+    if not isinstance(res, pd.DataFrame) or res.empty:
+        return None
+    res = res[~res.index.duplicated(keep="last")].sort_index()
+    res.index = pd.to_datetime(res.index)
+    res.index = res.index.tz_localize(IST) if res.index.tz is None else res.index.tz_convert(IST)
+    start = at(today, dtime(9, 15))
+    sel = res[(res.index >= start) & (res.index + timedelta(minutes=BAR_MINUTES) <= at(today, until))]
+    if sel.empty:
+        return None
+    return float(sel["high"].max()), float(sel["low"].min())
+
+
+def shadow_range(client, state, today: date) -> dict | None:
+    """Today's range from the 09:20 book, or worked out now if this process missed 09:20."""
+    r = state.get("range")
+    if r and r.get("day") == str(today):
+        return r
+    vix = quote(client, "INDIAVIX", INDEX_EXCHANGE).get("ltp")
+    ctx = day_context(client, today)
+    if not vix or not ctx:
+        return None
+    e = expected_move(ctx["open"], float(vix))
+    log(f"[shadow 10:00] no 09:20 range in state; using VIX now ({float(vix):.2f}), not the 09:20 print")
+    r = {"day": str(today), "vix": float(vix), "open": ctx["open"], "E": e, "lo": ctx["open"] - RANGE_E * e,
+         "hi": ctx["open"] + RANGE_E * e, "skip": skip_reason(ctx["prev_range"], ctx["first_bar"], e)}
+    state["range"] = r
+    save_state(state)
+    return r
+
+
+def shadow_enter(client, state, today: date, sh: dict) -> None:
+    sh["done"] = True
+    save_state(state)
+    if datetime.now(IST).time() > SHADOW_LATEST_ENTRY:
+        log(f"[shadow 10:00] started after {SHADOW_LATEST_ENTRY:%H:%M}; no shadow straddle today")
+        return
+    r = shadow_range(client, state, today)
+    if not r:
+        log("[shadow 10:00] no shadow straddle today: range unknown")
+        return
+    if r.get("skip"):
+        log(f"[shadow 10:00] no shadow straddle today: day filter, {r['skip']}")
+        return
+    ext = today_extremes(client, today, SHADOW_ENTRY_AT)
+    if ext is None:
+        log("[shadow 10:00] no shadow straddle today: today's candles unavailable")
+        return
+    high, low = ext
+    if high >= r["hi"] or low <= r["lo"]:
+        log(f"[shadow 10:00] no shadow straddle today: NIFTY already left {r['lo']:.0f} - {r['hi']:.0f} "
+            f"before {SHADOW_ENTRY_AT:%H:%M} (high {high:.2f}, low {low:.2f})")
+        return
+    expiry = nearest_expiry(client, today)
+    legs = atm_legs(client, expiry) if expiry else None
+    if not legs:
+        log("[shadow 10:00] no shadow straddle today: option legs could not be resolved")
+        return
+    ce, pe = book(client, legs["CE"]["symbol"]), book(client, legs["PE"]["symbol"])
+    if not (ce.get("bid") and pe.get("bid") and ce.get("ltp") and pe.get("ltp")):
+        log(f"[shadow 10:00] no shadow straddle today: empty book (CE {ce}, PE {pe})")
+        return
+    qty = LOTS * legs["CE"]["lotsize"]
+    spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
+    sh["position"] = {
+        "opened": datetime.now(IST).isoformat(timespec="seconds"), "expiry": expiry, "qty": qty,
+        "lo": r["lo"], "hi": r["hi"], "ce": legs["CE"]["symbol"], "pe": legs["PE"]["symbol"],
+        "ce_in": ce["bid"], "pe_in": pe["bid"], "ltp_in": ce["ltp"] + pe["ltp"], "spot_in": spot,
+    }
+    save_state(state)
+    log_quotes(datetime.now(IST), spot, ce, pe, "entry", SHADOW_QUOTES_FILE)
+    log(f"[shadow 10:00] sold straddle {expiry}: {legs['CE']['symbol']} at the bid {ce['bid']} + "
+        f"{legs['PE']['symbol']} at the bid {pe['bid']} x{qty}; NIFTY {spot}; combined ltp "
+        f"{ce['ltp'] + pe['ltp']:.2f}, premium stop at {(1 + PREMIUM_STOP) * (ce['ltp'] + pe['ltp']):.2f}; "
+        f"range {r['lo']:.0f} - {r['hi']:.0f}; exit {SQUARE_OFF:%H:%M}; logging only, no order")
+
+
+def shadow_exit(client, state, sh: dict, why: str) -> bool:
+    """Book the shadow at the ask. True once booked, False to retry (no price yet)."""
+    p = sh["position"]
+    ce, pe = book(client, p["ce"]), book(client, p["pe"])
+    ce_out, pe_out = ce.get("ask") or ce.get("ltp"), pe.get("ask") or pe.get("ltp")
+    if not (ce_out and pe_out):
+        return False
+    spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
+    rs = (p["ce_in"] - ce_out + p["pe_in"] - pe_out) * p["qty"]
+    rs_ltp = (p["ltp_in"] - (ce.get("ltp") or ce_out) - (pe.get("ltp") or pe_out)) * p["qty"]
+    log_quotes(datetime.now(IST), spot, ce, pe, f"exit: {why}", SHADOW_QUOTES_FILE)
+    sh.setdefault("closed", []).append({**p, "closed": datetime.now(IST).isoformat(timespec="seconds"),
+                                        "why": why, "ce_out": ce_out, "pe_out": pe_out, "spot_out": spot,
+                                        "rs": rs, "rs_ltp": rs_ltp})
+    sh["position"], sh["exit_why"] = None, None
+    save_state(state)
+    log(f"[shadow 10:00] bought back straddle ({why}): {p['ce']} at the ask {ce_out}, {p['pe']} at the ask "
+        f"{pe_out}; NIFTY {spot}; Rs {rs:+,.0f} at bid/ask, Rs {rs_ltp:+,.0f} at LTP (before charges)")
+    return True
+
+
+def shadow_tick(client, state, today: date, spot: float | None = None) -> None:
+    """Open, watch and close the 10:00 shadow. Cheap before 10:00: no calls."""
+    sh = state.setdefault("shadow", {"closed": []})
+    if sh.get("day") != str(today):
+        sh.update(day=str(today), done=False, position=None, last_bar=None, exit_why=None)
+        sh.setdefault("closed", [])
+    now = datetime.now(IST)
+    p = sh.get("position")
+    if p is None:
+        if not sh["done"] and now >= at(today, SHADOW_ENTRY_AT) + timedelta(seconds=BAR_DELAY):
+            shadow_enter(client, state, today, sh)
+        return
+    why = sh.get("exit_why")
+    if not why:
+        if now >= at(today, SQUARE_OFF):
+            why = "15:15 exit"
+        else:
+            spot = spot or quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
+            if spot and range_broken(float(spot), p["lo"], p["hi"]):
+                why = f"range stop: NIFTY {float(spot):.2f} outside {p['lo']:.0f} - {p['hi']:.0f}"
+            else:
+                m = (now.hour * 60 + now.minute) // BAR_MINUTES * BAR_MINUTES
+                bar_close = datetime.combine(today, dtime(m // 60, m % 60), tzinfo=IST) + timedelta(seconds=BAR_DELAY)
+                if now >= bar_close and sh.get("last_bar") != bar_close.isoformat():
+                    sh["last_bar"] = bar_close.isoformat()
+                    ce, pe = book(client, p["ce"]), book(client, p["pe"])
+                    log_quotes(now, spot, ce, pe, "5m", SHADOW_QUOTES_FILE)
+                    if ce.get("ltp") and pe.get("ltp"):
+                        comb = ce["ltp"] + pe["ltp"]
+                        log(f"[shadow 10:00] open: NIFTY {spot}, combined ltp {comb:.2f} (entry {p['ltp_in']:.2f}), "
+                            f"buy-back at ask {(ce.get('ask') or 0) + (pe.get('ask') or 0):.2f}")
+                        if premium_stop_hit(comb, p["ltp_in"]):
+                            why = f"premium stop: combined ltp {comb:.2f} >= {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}"
+        if why:
+            sh["exit_why"] = why
+            save_state(state)
+    if why:
+        shadow_exit(client, state, sh, why)
+
+
+def shadow_run(client, state, today: date) -> None:
+    """After the 09:20 book is done: keep running the shadow until it is done or the day ends."""
+    while not _shutdown and datetime.now(IST) < at(today, END_OF_DAY):
+        shadow_tick(client, state, today)
+        sh = state["shadow"]
+        if sh["done"] and not sh.get("position"):
+            return
+        time.sleep(POLL_SECONDS)
+
+
+def shadow_summary(state) -> None:
+    shadow = state.get("shadow", {}).get("closed", [])
+    if not shadow:
+        log("[shadow 10:00] no shadow trades yet")
+        return
+    net = [t["rs"] for t in shadow]
+    w, lo = sum(x for x in net if x > 0), -sum(x for x in net if x < 0)
+    main_by_day = {}
+    for t in state.get("closed", []):
+        main_by_day[str(t.get("opened", ""))[:10]] = main_by_day.get(str(t.get("opened", ""))[:10], 0) + t["rs"]
+    both = [(t["rs"], main_by_day[str(t["opened"])[:10]]) for t in shadow if str(t["opened"])[:10] in main_by_day]
+    log(f"[shadow 10:00] shadow trades so far {len(shadow)}: win {sum(x > 0 for x in net) / len(shadow) * 100:.0f}%, "
+        f"PF {w / lo if lo else float('inf'):.2f}, Rs {sum(net):+,.0f} at bid/ask; on the {len(both)} days both "
+        f"traded: 10:00 Rs {sum(a for a, _ in both):+,.0f} vs 09:20 Rs {sum(b for _, b in both):+,.0f}")
+
+
+# =============================================================================
 # MAIN LOOP
 # =============================================================================
 
@@ -859,6 +1048,7 @@ def manage(client, state, today: date) -> None:
                 exit_why = f"leg closed at the broker ({gone})"
                 continue
         spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
+        shadow_tick(client, state, today, float(spot) if spot else None)
         if spot and range_broken(float(spot), p["lo"], p["hi"]):
             exit_why = f"range stop: NIFTY {float(spot):.2f} outside {p['lo']:.0f} - {p['hi']:.0f}"
             continue
@@ -922,6 +1112,8 @@ def main() -> int:
         else:
             log("today's trade is already done")
         summary(state)
+        shadow_run(client, state, today)
+        shadow_summary(state)
     finally:
         save_state(state)
     log("done for the day")
