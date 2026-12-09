@@ -40,6 +40,9 @@ MAX_STOP_PF = 1.0       # profit factor at or below this, after REVIEW_AT trades
 MAX_LOSS_STREAK = {     # tracker name -> live losses in a row that stop live trading
     "BankNifty CPR": 4,
 }
+COUNT_FROM = {          # tracker name -> first trade date both rules count (default: every live trade)
+    "BankNifty CPR": "2027-01-01",   # user, 2026-12-09: fresh count for real money; Dec 2026 is sandbox
+}
 
 IST = ZoneInfo("Asia/Kolkata")
 REPO = Path(__file__).resolve().parents[2]
@@ -59,6 +62,8 @@ def _parser():
 def live_stats(strategy: str) -> dict:
     """Closed live trades, rupees won and lost, and profit factor for one strategy.
 
+    Only trades on or after COUNT_FROM[strategy] count, where one is set.
+
     Args:
         strategy: the tracker's name for it, e.g. "NIFTY 2-candle".
 
@@ -66,8 +71,10 @@ def live_stats(strategy: str) -> dict:
         {"trades", "won", "lost", "net", "pf", "streak"}; pf is None when nothing was
         lost; streak is the live losses in a row at the end of the list.
     """
+    since = COUNT_FROM.get(strategy, "")
     rows = [r for r in _parser().collect()
-            if r["strategy"] == strategy and r["mode"] == "Live" and r["pnl_rs"] is not None]
+            if r["strategy"] == strategy and r["mode"] == "Live" and r["pnl_rs"] is not None
+            and r["date"] >= since]
     rows.sort(key=lambda r: (r["date"], r["entry_time"] or ""))
     streak = 0
     for r in reversed(rows):
