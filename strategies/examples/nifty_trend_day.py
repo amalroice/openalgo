@@ -47,6 +47,18 @@ book still takes every signal. Source: backtesting/index_intraday/trend_day_filt
     the 0.9 cutoff is a narrow peak, so this is a paper test of a recent effect: compare
     the two books after 30-40 trades before switching.
 
+Third paper book, TREND (added 2026-12-11): the same signal, entry and exit, but the trade only counts
+in this book when it does not go strongly against the 20-day average: side x (entry - SMA20) / ATR >
+TREND_MIN_ATR (-1), where SMA20 = mean of the last 20 session closes before today. Record keeping only:
+the plain book still takes every signal.
+
+    index points, 3-pt cost   plain book                          trend book
+    2016-2023                 614 tr  win 49  PF 1.42  +5651 pts  424 tr  win 51  PF 1.60  +5226 pts
+    2024..2026-12-09          257 tr  win 52  PF 1.49  +4062 pts  195 tr  win 55  PF 1.66  +3962 pts
+    The 252 trades it removes made +525 pts (PF 1.07). SMA lengths 10-50 and BANKNIFTY agree, but it was
+    picked from about 20 entry features, and max DD is no better (742 vs 722 pts): compare the books after
+    30-40 trades before switching.
+
 Note on logging: the strategy host captures stdout to log/strategies/, so print() is the
 logging channel here (host contract).
 """
@@ -88,6 +100,10 @@ COST_PTS = 3.0                      # backtest cost a trade, index points (for t
 QUALITY_VIX_MIN = 12.0              # India VIX at the signal
 QUALITY_ATR_REL_MIN = 0.9           # ATR_DAYS ATR / ATR_LONG_DAYS ATR
 ATR_LONG_DAYS = 60
+
+# TREND paper book (see the module docstring): counts a trade only when it is not far against the average.
+TREND_SMA_DAYS = 20                 # sessions in the average of daily closes
+TREND_MIN_ATR = -1.0                # least side x (entry - SMA) in ATRs
 LONG_HISTORY_DAYS = 110             # calendar days of 5m history for the 60-session ATR (read once a day)
 
 SESSION_OPEN = dtime(9, 15)
@@ -192,6 +208,37 @@ def quality_pass(vix: float | None, atr_rel: float | None) -> bool:
     """True when the trade belongs in the QUALITY book (unknown inputs fail)."""
     return (vix is not None and atr_rel is not None
             and vix >= QUALITY_VIX_MIN and atr_rel >= QUALITY_ATR_REL_MIN)
+
+
+def merge_bars(older: pd.DataFrame, recent: pd.DataFrame) -> pd.DataFrame:
+    """Both candle frames as one; where they overlap the recent one wins."""
+    parts = [f for f in (older, recent) if not f.empty]
+    if not parts:
+        return pd.DataFrame()
+    both = pd.concat(parts)
+    return both[~both.index.duplicated(keep="last")].sort_index()
+
+
+def sma_before(frame: pd.DataFrame, today: date) -> float | None:
+    """Mean of the last TREND_SMA_DAYS session closes before today, or None."""
+    if frame.empty:
+        return None
+    prev = session_bars(frame)
+    prev = prev[prev.index.date < today]
+    closes = prev["close"].groupby(prev.index.date).last()
+    if len(closes) < TREND_SMA_DAYS:
+        return None
+    return float(closes.iloc[-TREND_SMA_DAYS:].mean())
+
+
+def trend_distance(entry: float, side: int, atr: float, sma: float | None) -> float | None:
+    """How far the entry is past the SMA in the trade's direction, in ATRs (negative = against it)."""
+    return None if sma is None else side * (entry - sma) / atr
+
+
+def trend_pass(dist: float | None) -> bool:
+    """True when the trade belongs in the TREND book (an unknown average fails)."""
+    return dist is not None and dist > TREND_MIN_ATR
 
 
 def first_signal(today_bars: pd.DataFrame, atr: float) -> tuple[pd.Timestamp, int, float] | None:
@@ -409,7 +456,8 @@ def save_state(state: dict) -> None:
 # TRADE
 # =============================================================================
 
-def enter(client, state, side: int, atr: float, atr_rel: float | None, why: str) -> None:
+def enter(client, state, side: int, atr: float, atr_rel: float | None, why: str,
+          sma: float | None = None) -> None:
     spot = quote_ltp(client, UNDERLYING, INDEX_EXCHANGE)
     if spot is None:
         log("entry skipped: no NIFTY price")
@@ -431,8 +479,11 @@ def enter(client, state, side: int, atr: float, atr_rel: float | None, why: str)
         return
     vix = read_vix(client)
     quality = quality_pass(vix, atr_rel)
+    dist = trend_distance(spot, side, atr, sma)
+    trend = trend_pass(dist)
     state["position"] = {"side": side, "entry": spot, "stop": stop_price(spot, side, atr), "atr": atr,
                          "vix": vix, "atr_rel": atr_rel, "quality": quality,
+                         "sma": sma, "sma_dist": dist, "trend": trend,
                          "opened": datetime.now(IST).isoformat(timespec="seconds"),
                          "option": opt["symbol"] if opt else None, "qty": qty, "opt_entry": opt_px}
     save_state(state)
@@ -442,6 +493,9 @@ def enter(client, state, side: int, atr: float, atr_rel: float | None, why: str)
     log(f"QUALITY book: {'TAKES' if quality else 'SKIPS'} this trade (VIX {vix if vix is None else round(vix, 2)} "
         f"vs >= {QUALITY_VIX_MIN:g}, atr_rel {atr_rel if atr_rel is None else round(atr_rel, 3)} "
         f"vs >= {QUALITY_ATR_REL_MIN:g})")
+    log(f"TREND book: {'TAKES' if trend else 'SKIPS'} this trade (SMA{TREND_SMA_DAYS} "
+        f"{sma if sma is None else round(sma, 2)}, entry {dist if dist is None else round(dist, 2)} ATR past it in "
+        f"the trade's direction vs > {TREND_MIN_ATR:g})")
 
 
 def leave(client, state, why: str) -> bool:
@@ -465,13 +519,15 @@ def leave(client, state, why: str) -> bool:
                             "pts": pts, "net_pts": pts - COST_PTS, "option": p["option"],
                             "opt_entry": p["opt_entry"], "opt_exit": opt_px, "premium_rs": prem, "why": why,
                             "vix": p.get("vix"), "atr_rel": p.get("atr_rel"), "quality": p.get("quality", False),
+                            "sma": p.get("sma"), "sma_dist": p.get("sma_dist"), "trend": p.get("trend", False),
                             "opened": p["opened"], "closed": datetime.now(IST).isoformat(timespec="seconds")})
     state["position"] = None
     save_state(state)
     log(f"{'LIVE' if TRADE_LIVE else 'PAPER'} CLOSE {'LONG' if p['side'] > 0 else 'SHORT'} NIFTY @ {spot:.2f} ({why}): "
         f"{pts:+.1f} index pts ({pts - COST_PTS:+.1f} after {COST_PTS:g}); option {p['option']} "
         f"{p['opt_entry']} -> {opt_px}" + (f" = Rs {prem:+,.0f} before charges" if prem is not None else "")
-        + f"; QUALITY book {'counts it' if p.get('quality') else 'skipped it'}")
+        + f"; QUALITY book {'counts it' if p.get('quality') else 'skipped it'}"
+        + f"; TREND book {'counts it' if p.get('trend') else 'skipped it'}")
     return True
 
 
@@ -481,6 +537,7 @@ def summary(state) -> None:
         return
     book_summary("PLAIN", state["closed"])
     book_summary("QUALITY", [t for t in state["closed"] if t.get("quality")])
+    book_summary("TREND", [t for t in state["closed"] if t.get("trend")])
 
 
 def book_summary(name: str, tot: list) -> None:
@@ -555,6 +612,10 @@ def main() -> int:
         atr = None
         long_frame = fetch_5m(client, LONG_HISTORY_DAYS)
         atr_rel = atr_ratio(long_frame, today) if not long_frame.empty else None
+        # the long request can drop a session (30 Nov 2026 did), so the 30-day one fills the recent days
+        sma = sma_before(merge_bars(long_frame, fetch_5m(client)), today)
+        log(f"SMA{TREND_SMA_DAYS} {sma if sma is None else round(sma, 2)}; TREND book skips trades more than "
+            f"{-TREND_MIN_ATR:g} ATR against it")
         log(f"atr_rel (ATR{ATR_DAYS} / ATR{ATR_LONG_DAYS}) {atr_rel if atr_rel is None else round(atr_rel, 3)}; "
             f"QUALITY book needs >= {QUALITY_ATR_REL_MIN:g} and VIX >= {QUALITY_VIX_MIN:g}")
         last_end = at(today, WINDOW_END) + timedelta(seconds=BAR_DELAY)
@@ -585,7 +646,7 @@ def main() -> int:
                         log(f"signal candle {sig_end:%H:%M} was missed (started late or a data gap); "
                             f"no trade today ({why})")
                     else:
-                        enter(client, state, side, atr, atr_rel, why)
+                        enter(client, state, side, atr, atr_rel, why, sma)
                         manage(client, state, today)
                     break
                 if bars.index.size and (bars.index[-1] + timedelta(minutes=BAR_MINUTES)).time() >= WINDOW_END:
