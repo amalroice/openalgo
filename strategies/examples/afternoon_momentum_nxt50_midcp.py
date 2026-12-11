@@ -31,6 +31,12 @@ Backtest, index spot 5m, cost 0.02% of the entry a trade (index points):
     MIDCPNIFTY (120)   Rs +1.13L           Rs -2.62L
     -> the real spread decides whether this is tradable; that is what this paper run measures.
 
+Liquid strike rule (added 2026-12-11, LIQUID_STRIKE_INDICES = NIFTYNXT50): the option is the strike nearest
+    the ATM, within STRIKE_RANGE strikes, with bid and ask both quoted, a spread <= MAX_SPREAD_PCT of mid, at
+    least MIN_VOLUME_LOTS traded today, and our quantity on both sides of the top of book. If no strike
+    passes, no option is bought: the index signal is still followed on paper (index points only), with no
+    option P&L. Why: on 2026-12-11 the plain ATM rule "bought" a 73400 CE at 1550 with the bid at 159.50.
+
 Note on logging: the strategy host captures stdout to log/strategies/, so print() is the logging
 channel here (host contract). Spread snapshots also go to strategies/state/afternoon_momentum_spreads.csv.
 """
@@ -66,6 +72,10 @@ LOTS = 1
 MOVE_ATR = 0.5                      # move from the 09:15 open that triggers, in ATRs
 STOP_ATR = 0.3                      # stop distance from the index entry, in ATRs
 ATR_DAYS = 14
+LIQUID_STRIKE_INDICES = ("NIFTYNXT50",)  # these buy only a strike that passes the liquidity rule
+STRIKE_RANGE = 10                   # strikes searched on each side of the ATM
+MAX_SPREAD_PCT = 2.0                # widest bid-ask spread, % of mid (the backtest's 1% a side)
+MIN_VOLUME_LOTS = 10                # least lots traded today in that strike
 COST_PCT = 0.02                     # backtest cost a trade, % of the entry (for the index summary)
 
 WINDOW_START = dtime(12, 0)         # first signal-candle CLOSE time
@@ -283,6 +293,64 @@ def atm_option(client, underlying: str, opt: str) -> dict | None:
     return {"symbol": r["symbol"], "lotsize": int(r.get("lotsize") or 0)}
 
 
+def spread_pct(b: dict) -> float | None:
+    """Bid-ask spread as % of mid, or None unless both sides are quoted and not crossed."""
+    bid, ask = float(b.get("bid") or 0), float(b.get("ask") or 0)
+    if bid <= 0 or ask < bid:
+        return None
+    return (ask - bid) / ((ask + bid) / 2) * 100
+
+
+def illiquid_reason(b: dict, lotsize: int) -> str | None:
+    """Why this book is not tradable for LOTS lots, or None if it passes every liquidity check."""
+    sp = spread_pct(b)
+    if sp is None:
+        return "one side empty"
+    if sp > MAX_SPREAD_PCT:
+        return f"spread {sp:.1f}% > {MAX_SPREAD_PCT:g}%"
+    if float(b.get("volume") or 0) < MIN_VOLUME_LOTS * lotsize:
+        return f"volume {b.get('volume') or 0} < {MIN_VOLUME_LOTS * lotsize}"
+    if min(float(b.get("bid_qty") or 0), float(b.get("ask_qty") or 0)) < LOTS * lotsize:
+        return f"top of book {b.get('bid_qty')} x {b.get('ask_qty')} < {LOTS * lotsize}"
+    return None
+
+
+def liquid_option(client, underlying: str, opt: str, spot: float) -> tuple[dict | None, dict]:
+    """(option, its book) for the liquid strike nearest the spot, or (None, {}) if no strike passes."""
+    expiry = nearest_expiry(client, underlying, "options")
+    if expiry is None:
+        return None, {}
+    try:
+        r = client.optionchain(underlying=underlying, exchange=INDEX_EXCHANGE, expiry_date=expiry,
+                               strike_count=STRIKE_RANGE)
+    except Exception as exc:  # noqa: BLE001 - no chain means no option, never a crash
+        log(f"{underlying} optionchain raised {exc!r}")
+        return None, {}
+    if not ok(r) or not r.get("chain"):
+        log(f"{underlying} optionchain failed: {str(r)[:200]}")
+        return None, {}
+    legs = [(float(row["strike"]), row.get(opt.lower()) or {}) for row in r["chain"]]
+    legs = sorted(((k, leg) for k, leg in legs if leg.get("symbol")), key=lambda x: abs(x[0] - spot))
+    best = None
+    for _strike, leg in legs:
+        lot = int(leg.get("lotsize") or 0)
+        sp = spread_pct(leg)
+        if sp is not None and (best is None or sp < best[0]):
+            best = (sp, leg["symbol"])
+        # the chain screens on spread and volume; the live depth then has to pass every check
+        if lot <= 0 or sp is None or sp > MAX_SPREAD_PCT or float(leg.get("volume") or 0) < MIN_VOLUME_LOTS * lot:
+            continue
+        ob = book(client, leg["symbol"])
+        why = illiquid_reason(ob, lot)
+        if why is None:
+            return {"symbol": leg["symbol"], "lotsize": lot}, ob
+        log(f"{underlying} {leg['symbol']} rejected: {why}")
+    log(f"{underlying}: NO LIQUID {opt} among {len(legs)} strikes around {spot:.2f} (need spread <= "
+        f"{MAX_SPREAD_PCT:g}%, volume >= {MIN_VOLUME_LOTS} lots, {LOTS} lot on both sides); tightest "
+        + (f"{best[1]} at {best[0]:.1f}%" if best else "none: no strike is quoted on both sides"))
+    return None, {}
+
+
 def log_spreads(client, stamp: datetime) -> None:
     """Snapshot ATM CE / PE and front-future books of every index to stdout and the spreads CSV."""
     rows = []
@@ -356,8 +424,12 @@ def enter(client, state, und: str, side: int, atr: float, why: str) -> None:
         log(f"{und} entry skipped: no index price")
         bk["done"] = True
         return
-    opt = atm_option(client, und, "CE" if side > 0 else "PE")
-    ob = book(client, opt["symbol"]) if opt else {}
+    kind = "CE" if side > 0 else "PE"
+    if und in LIQUID_STRIKE_INDICES:
+        opt, ob = liquid_option(client, und, kind, spot)
+    else:
+        opt = atm_option(client, und, kind)
+        ob = book(client, opt["symbol"]) if opt else {}
     qty = LOTS * opt["lotsize"] if opt else 0
     fill = ob.get("ask") or ob.get("ltp")
     bk["position"] = {"side": side, "entry": spot, "stop": stop_price(spot, side, atr), "atr": atr,
@@ -368,7 +440,9 @@ def enter(client, state, und: str, side: int, atr: float, why: str) -> None:
     save_state(state)
     p = bk["position"]
     log(f"PAPER OPEN {und} {'LONG' if side > 0 else 'SHORT'} @ {spot:.2f} ({why}); stop {p['stop']:.2f} "
-        f"({STOP_ATR * atr:.1f} pts); buy {p['option']} x{qty} at the ask {fill} | {spread_text(ob)}; exit 15:15")
+        f"({STOP_ATR * atr:.1f} pts); "
+        + (f"buy {p['option']} x{qty} at the ask {fill} | {spread_text(ob)}" if opt
+           else "NO OPTION BOUGHT, index points only") + "; exit 15:15")
 
 
 def leave(client, state, und: str, why: str) -> bool:
@@ -393,8 +467,10 @@ def leave(client, state, und: str, why: str) -> bool:
     bk["position"] = None
     save_state(state)
     log(f"PAPER CLOSE {und} {'LONG' if p['side'] > 0 else 'SHORT'} @ {spot:.2f} ({why}): {pts:+.1f} index pts "
-        f"({net_pts:+.1f} after {COST_PCT:g}%); sell {p['option']} at the bid {fill} | {spread_text(ob)}; "
-        + (f"option Rs {prem:+,.0f} at bid/ask" if prem is not None else "option P&L unknown")
+        f"({net_pts:+.1f} after {COST_PCT:g}%); "
+        + (f"sell {p['option']} at the bid {fill} | {spread_text(ob)}; " if p["option"] else "")
+        + (f"option Rs {prem:+,.0f} at bid/ask" if prem is not None
+           else "option P&L unknown" if p["option"] else "no option was bought")
         + (f", Rs {prem_ltp:+,.0f} at LTP" if prem_ltp is not None else "") + " (before charges)")
     return True
 
@@ -481,7 +557,9 @@ def main() -> int:
     today = now.date()
     log(f"{STRATEGY_TAG} starting, PAPER - no order is sent: {', '.join(INDICES)}; first 5m close "
         f"{WINDOW_START:%H:%M}-{WINDOW_END:%H:%M} at >= {MOVE_ATR:g} x ATR{ATR_DAYS} from the 09:15 open, go with "
-        f"it, stop {STOP_ATR:g} ATR, exit {SQUARE_OFF:%H:%M}; {LOTS} lot ATM monthly option; spreads every "
+        f"it, stop {STOP_ATR:g} ATR, exit {SQUARE_OFF:%H:%M}; {LOTS} lot ATM monthly option "
+        f"({', '.join(LIQUID_STRIKE_INDICES)}: nearest strike with spread <= {MAX_SPREAD_PCT:g}%, else no option); "
+        f"spreads every "
         f"{SPREAD_LOG_MINUTES} min to {SPREAD_FILE.name}")
     if now.weekday() >= 5:
         log("weekend; nothing to do")
