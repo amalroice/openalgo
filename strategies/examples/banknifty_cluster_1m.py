@@ -19,6 +19,10 @@ Rule (long; short is the mirror):
          box height between MIN_BOX_ATR (1.08) and MAX_BOX_ATR (2.0) x ATR
          entry (the next bar) between NO_NEW_ENTRY_BEFORE 09:30 and NO_NEW_ENTRY_AFTER 12:30
          at most MAX_TRADES_PER_DAY (2), one position at a time
+         bank breadth with the trade (from 2026-12-14): of the 14 BANKNIFTY
+         banks, advancers >= BREADTH_MIN (1.5) x decliners for a long
+         (decliners >= 1.5 x advancers for a short), each bank's LTP vs its
+         previous close; fewer than BREADTH_MIN_STOCKS (12) readable -> skip
     4. Entry: the index price as the signal candle completes (the backtest uses
        the next bar's open). R = entry to the box edge, capped at
        MAX_INITIAL_RISK_ATR (2.5) x ATR.
@@ -91,6 +95,17 @@ MIN_BAR_ATR = 1.5                   # signal bar range >= this x ATR
 MIN_DAY_POSITION = 0.5              # close in the trade-side part of today's range
 MAX_PRIOR_MOVE_PCT = 0.6            # skip if BANKNIFTY already ran this % its way today (short: from the
                                     # day high, long: from the day low); user 2026-12-04, None = off
+# Bank breadth gate, added 2026-12-14 at the user's request (paper). Backtest, 1 lot,
+# 10 pts cost: 2023-26 PF 1.46 -> 2.20, win 62.5% -> 71.1%, 291 -> 128 trades, every
+# year PF >= 1.88; BUT 2021-22 (never tuned on) PF 0.91 -> 0.72 - judge it on paper.
+# Heavyweight-only versions (top 5, HDFC+ICICI, index-weighted) were all worse.
+# None = off.
+BREADTH_MIN = 1.5
+BREADTH_MIN_STOCKS = 12             # skip the signal if fewer bank quotes are readable
+BREADTH_BANKS = [
+    "HDFCBANK", "ICICIBANK", "SBIN", "KOTAKBANK", "AXISBANK", "INDUSINDBK", "BANKBARODA",
+    "PNB", "CANBK", "FEDERALBNK", "IDFCFIRSTB", "AUBANK", "UNIONBANK", "YESBANK",
+]
 MIN_BOX_ATR = 1.08                  # box height >= this x ATR (thin boxes were noise)
 MAX_BOX_ATR = 2.0                   # box height <= this x ATR
 MAX_INITIAL_RISK_ATR = 2.5          # R = entry to box edge, capped at this x ATR
@@ -279,6 +294,43 @@ def index_ltp(client) -> float | None:
 
 def read_vix(client) -> float | None:
     return quote_ltp(client, "INDIAVIX", "NSE_INDEX")
+
+
+def read_bank_breadth(client) -> tuple[int, int] | None:
+    """BANKNIFTY banks advancing and declining against each bank's previous close.
+
+    Returns:
+        (advancers, decliners), or None when fewer than BREADTH_MIN_STOCKS
+        banks return a usable quote.
+    """
+    symbols = [{"symbol": s, "exchange": "NSE"} for s in BREADTH_BANKS]
+    try:
+        q = client.multiquotes(symbols=symbols)
+    except Exception as exc:  # noqa: BLE001 - a blip must not stop the strategy
+        log(f"bank breadth multiquotes raised {exc!r}")
+        return None
+    if not ok(q):
+        log(f"bank breadth multiquotes failed: {q}")
+        return None
+    advancers = decliners = readable = 0
+    for item in q.get("results") or []:
+        d = item.get("data") or {}
+        try:
+            ltp = float(d.get("ltp") or 0)
+            prev = float(d.get("prev_close") or 0)
+        except (TypeError, ValueError):
+            continue
+        if ltp <= 0 or prev <= 0:
+            continue
+        readable += 1
+        if ltp > prev:
+            advancers += 1
+        elif ltp < prev:
+            decliners += 1
+    if readable < BREADTH_MIN_STOCKS:
+        log(f"bank breadth: only {readable}/{len(BREADTH_BANKS)} quotes readable")
+        return None
+    return advancers, decliners
 
 
 def nearest_expiry(client) -> str | None:
@@ -610,8 +662,20 @@ def cycle(client, state: dict) -> dict:
                        f">= {MAX_PRIOR_MOVE_PCT:g}%")
     if vix is None or not VIX_MIN < vix <= VIX_MAX:
         why.append(f"VIX {vix} not in ({VIX_MIN:g}, {VIX_MAX:g}]")
+    btext = ""
+    if BREADTH_MIN is not None:
+        breadth = read_bank_breadth(client)
+        if breadth is None:
+            why.append("bank breadth unreadable")
+            btext = ", banks unreadable"
+        else:
+            adv, dec = breadth
+            lean = adv / max(dec, 1) if long else dec / max(adv, 1)
+            btext = f", banks {adv} up / {dec} down"
+            if lean < BREADTH_MIN:
+                why.append(f"bank breadth {lean:.2f}x with the trade < {BREADTH_MIN:g}x")
     head = (f"bar {bar_time:%H:%M} close {close:.2f} | {sig['direction'].upper()} breakout of {ctext}"
-            f" | ATR {atr if atr is None else round(atr, 2)}, VIX {vix}")
+            f" | ATR {atr if atr is None else round(atr, 2)}, VIX {vix}{btext}")
     if why:
         log(f"{head} | skipped: {'; '.join(why)}")
         return state
@@ -651,7 +715,8 @@ def main() -> int:
     client = build_client()
     log(f"{STRATEGY_TAG} starting, PAPER ONLY - no order is ever sent: >= {MIN_CANDLES} 1m candles "
         f"in a {BOX_PCT:.2%} box; gates VIX {VIX_MIN:g}-{VIX_MAX:g}, bar >= {MIN_BAR_ATR:g}x ATR{ATR_PERIOD}, "
-        f"day position >= {MIN_DAY_POSITION:g}, box {MIN_BOX_ATR:g}-{MAX_BOX_ATR:g}x ATR; stop {STOP_R:g}R "
+        f"day position >= {MIN_DAY_POSITION:g}, bank breadth "
+        f"{'off' if BREADTH_MIN is None else f'>= {BREADTH_MIN:g}x with the trade'}, box {MIN_BOX_ATR:g}-{MAX_BOX_ATR:g}x ATR; stop {STOP_R:g}R "
         f"(R capped at {MAX_INITIAL_RISK_ATR:g}x ATR), lock +{LOCK_AT_R:g}R -> +{LOCK_TO_R:g}R, time stop bar "
         f"{TIME_STOP_BARS} if < +{TIME_STOP_R:g}R, tighten to {TIGHTEN_R:g}R at bar {TIGHTEN_BARS}; entries "
         f"{NO_NEW_ENTRY_BEFORE:%H:%M}-{NO_NEW_ENTRY_AFTER:%H:%M}, max {MAX_TRADES_PER_DAY}, square-off "
