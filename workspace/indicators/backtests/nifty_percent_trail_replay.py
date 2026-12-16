@@ -76,6 +76,11 @@ def load_frame() -> pd.DataFrame:
     idx = pd.read_parquet(DATA / "NIFTY_NSE_INDEX.parquet")
     idx = idx[["open", "high", "low", "close"]].sort_index()
     idx = idx[~idx.index.duplicated()]
+    # Session bars only, as the live script: Angel's 15:35 closing print (from
+    # 2026-12-08) would otherwise shift the next morning's SMA.
+    ist_index = idx.index.tz_convert(IST)
+    minute = ist_index.hour * 60 + ist_index.minute
+    idx = idx[(minute >= 555) & (minute <= 925)]
 
     # drop_absurd, per session: the live script runs on one session at a time,
     # so the median it compares against is that session's.

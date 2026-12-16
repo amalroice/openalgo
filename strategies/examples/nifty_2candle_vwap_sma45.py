@@ -646,6 +646,7 @@ STOP_BUFFER = 10.0                  # stop sits this far beyond candle 1
 LINE_PROXIMITY = 25.0               # swap to the line when it is this close
 
 SESSION_OPEN = dtime(9, 15)
+LAST_BAR_OPEN = dtime(15, 25)  # last 5m candle of the session; later bars are closing prints
 # Entries are allowed from NO_NEW_ENTRY_BEFORE, measured on candle 2's CLOSE
 # time (the wall clock when the signal is evaluated), until NO_NEW_ENTRY_AFTER.
 # Moved 10:30 -> 10:15 on 2026-09-23 at the user's request, live from 2026-09-24
@@ -1100,6 +1101,12 @@ def build_frame(client) -> pd.DataFrame:
         combined = combined.tz_localize(IST)
     else:
         combined = combined.tz_convert(IST)
+
+    # Keep only session bars (09:15 to 15:25). From 2026-12-08 Angel serves a
+    # 15:35 bar holding the closing price print; no chart shows it, and it
+    # shifted the next morning's SMA(45) by 1-5 points.
+    in_session = (combined.index.time >= SESSION_OPEN) & (combined.index.time <= LAST_BAR_OPEN)
+    combined = combined[in_session]
 
     # Drop the bar that is still forming. Angel labels a bar with the boundary
     # it OPENS on and serves it the moment that boundary passes, so the newest
