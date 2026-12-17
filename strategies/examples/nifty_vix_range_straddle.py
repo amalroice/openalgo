@@ -42,6 +42,23 @@ vix_straddle_shadow0920_quotes.csv, so the live tracker never counts it. Modelle
 (backtesting/vix_straddle/start_time.py): 10:00 PF 1.70 Rs 5.96L DD -24k, 09:20 PF 1.38 Rs 4.16L DD -37k;
 last 2 years PF 2.34 vs 1.71.
 
+STRANGLE (2026-12-17, user; logging only, to compare with the straddle after the market): the mean of the
+09:45, 09:50 and 09:55 VIX 5m closes gives E, range = centre +/- E, and at 10:00 the CE and PE at the round
+100 strikes nearest the two range ends are "sold". Two versions, centre = the 09:15 open ("open") and
+centre = NIFTY at 10:00 ("spot"). Same day filter and exits as the straddle (own range, premium +25%, 15:15).
+It runs in its own thread with its own client, and keeps its trades in vix_strangle_shadow.json, so it can
+neither delay the straddle's stops nor be counted by the live tracker. It never sends an order. Modelled last
+2 years: straddle PF 2.28, strangle 1.13 (open) / 1.21 (spot); backtesting/vix_straddle/strangle_vs_straddle.py.
+Daily comparison: backtesting/vix_straddle/compare_daily.py.
+
+CUT (2026-12-17, user; logging only, from 2026-12-18): a paper copy of the straddle, opened at the straddle's
+own entry prices, that buys back the losing leg (CE if NIFTY rose, PE if it fell) when NIFTY is CUT_MOVE_E x E
+or more from the strike at a 5m candle close, and keeps the winning leg alone. Once a day, not after
+CUT_LATEST. Same range stop and 15:15; the premium stop counts the cut leg at its LTP when it was cut. Own
+thread, own client, own file vix_cut_shadow.json; it never sends an order. Modelled 10 years / last 2:
+PF 1.95 / 2.36 vs the straddle's 1.67 / 2.28, not a proven edge (t 1.38 / -0.28);
+backtesting/vix_straddle/straddle_adjust_check.py.
+
 PAPER fills are the real book: sell at the BID on entry, buy back at the ASK on exit, so the logged P&L
 carries the real spread. Each 5 minutes while open the real CE / PE bid, ask and LTP go to
 strategies/state/vix_straddle_quotes.csv, so the backtest's modelled premiums can be checked.
@@ -70,6 +87,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 from datetime import date, datetime, timedelta
 from datetime import time as dtime
@@ -131,6 +149,16 @@ STATE_DIR = Path(__file__).resolve().parents[1] / "state"   # strategies/state, 
 STATE_FILE = STATE_DIR / "vix_straddle.json"
 QUOTES_FILE = STATE_DIR / "vix_straddle_quotes.csv"
 SHADOW_QUOTES_FILE = STATE_DIR / "vix_straddle_shadow0920_quotes.csv"
+STRANGLE_FILE = STATE_DIR / "vix_strangle_shadow.json"
+STRANGLE_VIX_BARS = (dtime(9, 45), dtime(9, 50), dtime(9, 55))   # closes averaged for the strangle's E
+STRANGLE_STEP = 100                 # round strikes only
+STRANGLE_POLL_SECONDS = 5
+STRANGLE_RETRY_SECONDS = 20         # data not there yet: try again until LATEST_ENTRY
+CUT_FILE = STATE_DIR / "vix_cut_shadow.json"
+CUT_MOVE_E = 0.5                    # cut the losing leg when NIFTY is this x E from the strike at a 5m close
+CUT_LATEST = dtime(14, 45)          # no cut on a candle closing after this
+CUT_ADOPT_SECONDS = 30              # copy the straddle this long after its entry, when both fills are in
+CUT_GIVE_UP = dtime(10, 10)         # no straddle by then: nothing to copy today
 LEGS = ("ce", "pe")
 
 _shutdown = False
@@ -1062,6 +1090,293 @@ def shadow_summary(state) -> None:
 
 
 # =============================================================================
+# STRANGLE (logging only, own thread, own state file)
+# =============================================================================
+
+def strangle_strikes(centre: float, e: float) -> tuple[int, int]:
+    """(CE, PE) round strikes nearest centre + E and centre - E."""
+    return (int(round((centre + e) / STRANGLE_STEP)) * STRANGLE_STEP,
+            int(round((centre - e) / STRANGLE_STEP)) * STRANGLE_STEP)
+
+
+def strangle_vix(client, today: date) -> float | None:
+    """Mean of the 09:45, 09:50 and 09:55 VIX 5m closes, or None until all three are there."""
+    res = client.history(symbol="INDIAVIX", exchange=INDEX_EXCHANGE, interval="5m",
+                         start_date=str(today), end_date=str(today))
+    if not isinstance(res, pd.DataFrame) or res.empty:
+        return None
+    res.index = pd.to_datetime(res.index)
+    res.index = res.index.tz_localize(IST) if res.index.tz is None else res.index.tz_convert(IST)
+    res = res[~res.index.duplicated(keep="last")]
+    sel = res[res.index.isin([at(today, t) for t in STRANGLE_VIX_BARS])]
+    return float(sel["close"].mean()) if len(sel) == len(STRANGLE_VIX_BARS) else None
+
+
+def strangle_save(st: dict) -> None:
+    tmp = STRANGLE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=1, default=str))
+    os.replace(tmp, STRANGLE_FILE)
+
+
+def strangle_load(today: date) -> dict:
+    st = {"closed": []}
+    if STRANGLE_FILE.exists():
+        st = json.loads(STRANGLE_FILE.read_text())
+    if st.get("day") != str(today):
+        st.update(day=str(today), done=False, open={})
+    return st
+
+
+def strangle_enter(client, st: dict, r: dict | None, today: date) -> str | None:
+    """Open both versions. None once settled for the day, else what is still missing."""
+    if not r or r.get("day") != str(today):
+        return "day range unknown"
+    if r.get("skip"):
+        log(f"[strangle] none today: day filter, {r['skip']}")
+        return None
+    ext = today_extremes(client, today, ENTRY_AT)
+    if ext is None:
+        return "today's candles unavailable"
+    if ext[0] >= r["hi"] or ext[1] <= r["lo"]:
+        log(f"[strangle] none today: NIFTY already left {r['lo']:.0f} - {r['hi']:.0f} before {ENTRY_AT:%H:%M}")
+        return None
+    vix = strangle_vix(client, today)
+    if not vix:
+        return "09:45-10:00 VIX candles unavailable"
+    expiry = nearest_expiry(client, today)
+    legs = atm_legs(client, expiry) if expiry else None
+    if not legs or legs["CE"]["lotsize"] <= 0:
+        return "expiry or lot size unavailable"
+    spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
+    if not spot:
+        return "no NIFTY quote"
+    spot, qty, opened = float(spot), LOTS * legs["CE"]["lotsize"], {}
+    for name, centre in (("open", r["open"]), ("spot", spot)):
+        e = expected_move(centre, vix)
+        lo, hi = centre - RANGE_E * e, centre + RANGE_E * e
+        if range_broken(spot, lo, hi):
+            log(f"[strangle {name}] none today: NIFTY {spot:.2f} is outside {lo:.0f} - {hi:.0f}")
+            continue
+        kc, kp = strangle_strikes(centre, e)
+        ce_sym, pe_sym = f"{UNDERLYING}{expiry}{kc}CE", f"{UNDERLYING}{expiry}{kp}PE"
+        ce, pe = book(client, ce_sym), book(client, pe_sym)
+        if not (ce.get("bid") and pe.get("bid") and ce.get("ltp") and pe.get("ltp")):
+            return f"empty book ({ce_sym} {ce}, {pe_sym} {pe})"
+        opened[name] = {
+            "opened": datetime.now(IST).isoformat(timespec="seconds"), "expiry": expiry, "qty": qty,
+            "vix_avg": vix, "E": e, "lo": lo, "hi": hi, "spot_in": spot, "ce": ce_sym, "pe": pe_sym,
+            "ce_in": ce["bid"], "pe_in": pe["bid"], "ltp_in": ce["ltp"] + pe["ltp"]}
+    for name, p in opened.items():
+        log(f"[strangle {name}] sold {p['ce']} at the bid {p['ce_in']} + {p['pe']} at the bid {p['pe_in']} "
+            f"x{qty}; 09:45-10:00 VIX {vix:.2f}, E {p['E']:.0f}, range {p['lo']:.0f} - {p['hi']:.0f}; NIFTY "
+            f"{spot:.2f}; premium stop at {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}; logging only, no order")
+    st["open"] = opened
+    return None
+
+
+def strangle_watch(client, st: dict, today: date) -> None:
+    """One look at the open versions: range and 15:15 every time, the premium once per 5m candle."""
+    now = datetime.now(IST)
+    spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
+    m = (now.hour * 60 + now.minute) // BAR_MINUTES * BAR_MINUTES
+    bar = datetime.combine(today, dtime(m // 60, m % 60), tzinfo=IST) + timedelta(seconds=BAR_DELAY)
+    for name, p in list(st["open"].items()):
+        why = p.get("exit_why")
+        if not why and now >= at(today, SQUARE_OFF):
+            why = "15:15 exit"
+        if not why and spot and range_broken(float(spot), p["lo"], p["hi"]):
+            why = f"range stop: NIFTY {float(spot):.2f} outside {p['lo']:.0f} - {p['hi']:.0f}"
+        new_bar = now >= bar and p.get("last_bar") != bar.isoformat()
+        if not why and not new_bar:
+            continue
+        ce, pe = book(client, p["ce"]), book(client, p["pe"])
+        if not why:
+            p["last_bar"] = bar.isoformat()
+            if not (ce.get("ltp") and pe.get("ltp")):
+                continue
+            comb = ce["ltp"] + pe["ltp"]
+            log(f"[strangle {name}] open: NIFTY {spot}, combined ltp {comb:.2f} (entry {p['ltp_in']:.2f})")
+            if not premium_stop_hit(comb, p["ltp_in"]):
+                continue
+            why = f"premium stop: combined ltp {comb:.2f} >= {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}"
+        p["exit_why"] = why
+        ce_out, pe_out = ce.get("ask") or ce.get("ltp"), pe.get("ask") or pe.get("ltp")
+        if not (ce_out and pe_out):
+            continue                        # no price yet: retried on the next look
+        rs = (p["ce_in"] - ce_out + p["pe_in"] - pe_out) * p["qty"]
+        st["closed"].append({**p, "version": name, "closed": now.isoformat(timespec="seconds"), "why": why,
+                             "ce_out": ce_out, "pe_out": pe_out, "spot_out": spot, "rs": rs})
+        del st["open"][name]
+        strangle_save(st)
+        log(f"[strangle {name}] bought back ({why}): {p['ce']} at the ask {ce_out}, {p['pe']} at the ask "
+            f"{pe_out}; NIFTY {spot}; Rs {rs:+,.0f} at bid/ask (before charges)")
+
+
+def strangle_thread(state: dict, today: date) -> None:
+    """The strangle's whole day. Only reads the straddle's `state`; any error is logged and retried."""
+    client = st = None
+    errors = 0
+    while not _shutdown and datetime.now(IST) < at(today, END_OF_DAY):
+        wait = STRANGLE_POLL_SECONDS
+        try:
+            client = client or build_client()
+            st = st or strangle_load(today)
+            now = datetime.now(IST)
+            if st["open"]:
+                strangle_watch(client, st, today)
+            elif st["done"]:
+                return
+            elif now.time() > LATEST_ENTRY:
+                log(f"[strangle] none today: {st.get('missing') or f'started after {LATEST_ENTRY:%H:%M}'}")
+                st["done"] = True
+                strangle_save(st)
+            elif now >= at(today, ENTRY_AT) + timedelta(seconds=BAR_DELAY):
+                st["missing"] = strangle_enter(client, st, state.get("range"), today)
+                if st["missing"]:
+                    wait = STRANGLE_RETRY_SECONDS
+                else:
+                    st["done"] = True
+                    strangle_save(st)
+        except Exception as exc:  # noqa: BLE001 - logging only, it must never disturb the straddle
+            errors += 1
+            wait = STRANGLE_RETRY_SECONDS
+            if errors <= 5:
+                log(f"[strangle] error, retrying: {exc!r}")
+        time.sleep(wait)
+
+
+# =============================================================================
+# CUT THE LOSER AT 0.5 E (logging only, own thread, own state file)
+# =============================================================================
+
+def cut_losing_leg(spot: float, strike: float, e: float) -> str | None:
+    """"ce" or "pe" when NIFTY is CUT_MOVE_E x E or more from the strike, else None."""
+    if abs(spot - strike) < CUT_MOVE_E * e:
+        return None
+    return "ce" if spot > strike else "pe"
+
+
+def cut_save(st: dict) -> None:
+    tmp = CUT_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(st, indent=1, default=str))
+    os.replace(tmp, CUT_FILE)
+
+
+def cut_load(today: date) -> dict:
+    st = {"closed": []}
+    if CUT_FILE.exists():
+        st = json.loads(CUT_FILE.read_text())
+    if st.get("day") != str(today):
+        st.update(day=str(today), done=False, open=None)
+    return st
+
+
+def cut_adopt(state: dict, now: datetime) -> dict | None:
+    """A paper copy of the straddle opened today once both its legs are filled, else None."""
+    p = dict(state.get("position") or {})
+    if not (p.get("opened") and p.get("ce_qty") and p.get("pe_qty")):
+        return None
+    opened = datetime.fromisoformat(p["opened"])
+    if opened.date() != now.date() or now < opened + timedelta(seconds=CUT_ADOPT_SECONDS):
+        return None
+    keys = ("opened", "expiry", "qty", "E", "lo", "hi", "spot_in", "ce", "pe", "ce_in", "pe_in", "ltp_in")
+    c = {k: p[k] for k in keys}
+    c["strike"] = float(p["ce"].removeprefix(f"{UNDERLYING}{p['expiry']}").removesuffix("CE"))
+    # the entry candle itself is not checked, as in the backtest
+    c["last_bar"] = cut_bar(opened).isoformat()
+    log(f"[cut] copied the straddle {p['ce']} {p['ce_in']:.2f} + {p['pe']} {p['pe_in']:.2f} x{p['qty']}; buys back "
+        f"the loser when a 5m candle closes at or beyond {c['strike'] - CUT_MOVE_E * p['E']:.0f} / "
+        f"{c['strike'] + CUT_MOVE_E * p['E']:.0f}; logging only, no order")
+    return c
+
+
+def cut_bar(now: datetime) -> datetime:
+    """Start of the 5m candle `now` is in, which is the close of the last completed one."""
+    return now.replace(minute=now.minute // BAR_MINUTES * BAR_MINUTES, second=0, microsecond=0)
+
+
+def cut_watch(client, st: dict, today: date) -> None:
+    """One look at the paper copy: range and 15:15 every time, premium stop and the cut once per 5m candle."""
+    now, p = datetime.now(IST), st["open"]
+    spot = quote(client, UNDERLYING, INDEX_EXCHANGE).get("ltp")
+    bar = cut_bar(now)
+    why = p.get("exit_why")
+    if not why and now >= at(today, SQUARE_OFF):
+        why = "15:15 exit"
+    if not why and spot and range_broken(float(spot), p["lo"], p["hi"]):
+        why = f"range stop: NIFTY {float(spot):.2f} outside {p['lo']:.0f} - {p['hi']:.0f}"
+    new_bar = now >= bar + timedelta(seconds=BAR_DELAY) and p["last_bar"] != bar.isoformat()
+    if not why and not new_bar:
+        return
+    held = [leg for leg in LEGS if leg != p.get("cut_leg")]
+    books = {leg: book(client, p[leg]) for leg in held}
+    if not why:
+        if not spot or not all(books[leg].get("ltp") for leg in held):
+            return                          # same candle retried on the next look
+        comb = sum(books[leg]["ltp"] for leg in held) + (p.get("cut_ltp") or 0)
+        if premium_stop_hit(comb, p["ltp_in"]):
+            why = f"premium stop: combined ltp {comb:.2f} >= {(1 + PREMIUM_STOP) * p['ltp_in']:.2f}"
+    if not why:
+        lose = cut_losing_leg(float(spot), p["strike"], p["E"])
+        if lose and len(held) == 2 and bar.time() <= CUT_LATEST:
+            price = books[lose].get("ask") or books[lose]["ltp"]
+            p.update(cut_leg=lose, cut_at=now.isoformat(timespec="seconds"), cut_spot=float(spot),
+                     cut_ltp=books[lose]["ltp"])
+            p[f"{lose}_out"] = price
+            log(f"[cut] NIFTY {float(spot):.2f} is {abs(float(spot) - p['strike']):.0f} pts from {p['strike']:.0f}: "
+                f"bought back {p[lose]} at the ask {price} (Rs {(p[f'{lose}_in'] - price) * p['qty']:+,.0f}), "
+                f"keeping {p['pe' if lose == 'ce' else 'ce']}; logging only, no order")
+        else:
+            log(f"[cut] open: NIFTY {spot}, combined ltp {comb:.2f} (entry {p['ltp_in']:.2f})"
+                f"{', ' + p['cut_leg'].upper() + ' cut' if p.get('cut_leg') else ''}")
+        p["last_bar"] = bar.isoformat()
+        cut_save(st)
+        return
+    p["exit_why"] = why
+    out = {f"{leg}_out": books[leg].get("ask") or books[leg].get("ltp") for leg in held}
+    if not all(out.values()):
+        return                              # no price yet: retried on the next look
+    done = {**p, **out, "closed": now.isoformat(timespec="seconds"), "why": why, "spot_out": spot}
+    done["rs"] = sum(done[f"{leg}_in"] - done[f"{leg}_out"] for leg in LEGS) * done["qty"]
+    st["closed"].append(done)
+    st["open"], st["done"] = None, True
+    cut_save(st)
+    log(f"[cut] bought back ({why}): {' + '.join(f'{p[leg]} at the ask {out[f'{leg}_out']}' for leg in held)}; "
+        f"NIFTY {spot}; {p['cut_leg'].upper() + ' was cut at ' + p['cut_at'][11:16] if p.get('cut_leg') else 'no cut today'}; "
+        f"Rs {done['rs']:+,.0f} (before charges)")
+
+
+def cut_thread(state: dict, today: date) -> None:
+    """The cut rule's whole day. Only reads the straddle's `state`; any error is logged and retried."""
+    client = st = None
+    errors = 0
+    while not _shutdown and datetime.now(IST) < at(today, END_OF_DAY):
+        wait = STRANGLE_POLL_SECONDS
+        try:
+            client = client or build_client()
+            st = st or cut_load(today)
+            now = datetime.now(IST)
+            if st["open"]:
+                cut_watch(client, st, today)
+            elif st["done"]:
+                return
+            else:
+                st["open"] = cut_adopt(state, now)
+                if st["open"]:
+                    cut_save(st)
+                elif now.time() > CUT_GIVE_UP and not state.get("position"):
+                    log("[cut] none today: no open straddle to copy")
+                    st["done"] = True
+                    cut_save(st)
+        except Exception as exc:  # noqa: BLE001 - logging only, it must never disturb the straddle
+            errors += 1
+            wait = STRANGLE_RETRY_SECONDS
+            if errors <= 5:
+                log(f"[cut] error, retrying: {exc!r}")
+        time.sleep(wait)
+
+
+# =============================================================================
 # MAIN LOOP
 # =============================================================================
 
@@ -1133,6 +1448,10 @@ def main() -> int:
         state.update(day=str(today), done=False, position=None)
         state.setdefault("closed", [])
         save_state(state)
+    strangle = threading.Thread(target=strangle_thread, args=(state, today), name="strangle", daemon=True)
+    strangle.start()
+    cut = threading.Thread(target=cut_thread, args=(state, today), name="cut", daemon=True)
+    cut.start()
     try:
         if state["position"]:
             state["position"].setdefault("live", False)
@@ -1156,6 +1475,9 @@ def main() -> int:
         summary(state)
         shadow_run(client, state, today)
         shadow_summary(state)
+        for t in (strangle, cut):
+            while t.is_alive() and not _shutdown:
+                t.join(timeout=POLL_SECONDS)
     finally:
         save_state(state)
     log("done for the day")
